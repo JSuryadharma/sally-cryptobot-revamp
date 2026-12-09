@@ -14,6 +14,7 @@ import { readCoinsCache } from './coinsCache.js';
 import { checkConnection } from './pgClient.js';
 import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperBreakout, readPaperGap, runTick, runTickIfDue, runManualTrade, readAutopilot, runIdxManualTrade, readIdx, readCryptoInsights } from './engine/tick.js';
 import { accountSnapshot } from './account.js';
+import { readIdxMarket, queryMarket, marketStatus } from './engine/idxMarketScan.js';
 import { fetchIdxDaily, normalizeIdxSymbol } from './markets/idx.js';
 import { enrichCandles } from './indicators.js';
 import { correlateNews, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY } from './news/service.js';
@@ -213,6 +214,24 @@ async function route(req, res) {
 
   if (pathname === '/api/idx' && method === 'GET') {
     return sendJson(res, 200, await readIdx());
+  }
+
+  // Every listed IDX stock (market-wide scan): ?view=recommended|ready|setting-up|dip|setups|liquid|all&q=&limit=
+  if (pathname === '/api/idx/market' && method === 'GET') {
+    const [market, settings] = await Promise.all([readIdxMarket(), readSettings()]);
+    const result = queryMarket(market, {
+      view: url.searchParams.get('view') || 'recommended', q: url.searchParams.get('q') || '',
+      limit: url.searchParams.get('limit') || 60, watchlist: settings.idx?.watchlist || []
+    });
+    return sendJson(res, 200, { ...marketStatus(market), view: url.searchParams.get('view') || 'recommended', ...result });
+  }
+
+  const idxMarketRow = pathname.match(/^\/api\/idx\/market\/([A-Z]{4})$/i);
+  if (idxMarketRow && method === 'GET') {
+    const [market, settings] = await Promise.all([readIdxMarket(), readSettings()]);
+    const row = market?.rows?.[idxMarketRow[1].toUpperCase()];
+    if (!row) return sendJson(res, 404, { error: 'Not scanned yet.' });
+    return sendJson(res, 200, { ...row, onWatchlist: (settings.idx?.watchlist || []).includes(row.symbol) });
   }
 
   const idxTrade = pathname.match(/^\/api\/idx\/([A-Z]{4})\/trade$/i);

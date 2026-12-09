@@ -24,6 +24,7 @@ import { decideStrategy, decisionChanged } from './autopilot.js';
 import { updateGapJournal, summarizeGap } from './paperGap.js';
 import { bookView } from '../account.js';
 import { idxPass, IDX_STATE_KEY, IDX_CACHE_KEY } from './idxPass.js';
+import { runIdxMarketScan, readIdxMarket, marketScannerHits } from './idxMarketScan.js';
 import { loadIdxSeries, idxEngineCfg, IDX_REGIME_SYMBOL } from '../markets/idx.js';
 import { positionOdds, breakoutPlans, scannerFor } from './insights.js';
 import { refreshNews, priceHistoryFrom, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_REFRESH_MS } from '../news/service.js';
@@ -301,6 +302,14 @@ export async function runTick({ reason = 'scheduler' } = {}) {
     throw error;
   }
   await appendTickLog(entry);
+  // Market-wide IDX scan (all listed stocks, recommendations only): one batch
+  // per tick, under its own lease, after the trading pass is saved.
+  try {
+    const scan = await runIdxMarketScan({ settings: await readSettings() });
+    if (scan && !scan.skipped) entry.idxMarketScan = scan;
+  } catch (error) {
+    console.warn('[idx-market] scan step failed:', error.message);
+  }
   return entry;
 }
 
@@ -492,14 +501,17 @@ export async function runIdxManualTrade(symbol, action) {
 }
 
 export async function readIdx() {
-  const [cache, state, settings] = await Promise.all([readJson(IDX_CACHE_KEY, null), readJson(IDX_STATE_KEY, null), readSettings()]);
+  const [cache, state, settings, market] = await Promise.all([readJson(IDX_CACHE_KEY, null), readJson(IDX_STATE_KEY, null), readSettings(), readIdxMarket()]);
+  // Scanner hits from the whole market once the market-wide scan has data.
+  const marketHits = marketScannerHits(market);
   return {
     enabled: Boolean(settings.idx?.enabled), autoTrade: Boolean(settings.idx?.autoTrade), watchlist: settings.idx?.watchlist || [],
     lastRunAt: state?.lastRunMs ? new Date(state.lastRunMs).toISOString() : null,
     risk: state?.engine?.risk ? { haltReason: state.engine.risk.haltReason || null, preTrade: state.engine.preTrade || null } : null,
     recentFills: state?.recentFills || [],
     ...(cache || { stocks: {}, scanner: [], odds: {}, ihsg: null, errors: [] }),
-    stocks: Object.values(cache?.stocks || {})
+    stocks: Object.values(cache?.stocks || {}),
+    ...(marketHits.length ? { scanner: marketHits, scannerScope: 'market' } : { scannerScope: 'watchlist' })
   };
 }
 

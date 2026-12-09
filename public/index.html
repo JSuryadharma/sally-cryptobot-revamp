@@ -258,9 +258,27 @@
           <button class="chip" data-stage="blocked">Not in play</button>
         </div>
         <div id="idxList" class="stack"></div>
-        <div class="section-head"><h2>Scanner</h2><span class="muted small">Daily setups, value &ge; Rp 5B</span></div>
+        <div class="section-head"><h2>Scanner</h2><span class="muted small" id="idxScannerScope">Daily setups, value &ge; Rp 5B</span></div>
         <div id="idxScanner" class="chip-cloud"></div>
-        <p class="muted small footnote">Prices: Yahoo Finance, about 15 minutes delayed in session. The robot buys a daily close above the 55-day high while IHSG is above its 50-day average, in whole lots, stop 3 ATR, target +2R, 30-day limit, max 3 buys a day and 10% cash kept free. <span id="idxErrors"></span></p>
+        <div class="section-head"><h2>All IHSG stocks</h2><span class="muted small" id="idxMarketStatus">Every listed stock, scanned twice a trading day</span></div>
+        <div class="toolbar">
+          <div class="search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="idxMarketSearch" placeholder="Search all stocks (code or name)" aria-label="Search all IDX stocks" />
+          </div>
+        </div>
+        <div class="chips" id="idxMarketFilter" role="group" aria-label="Filter all stocks">
+          <button class="chip active" data-view="recommended">Recommended</button>
+          <button class="chip" data-view="ready">Ready</button>
+          <button class="chip" data-view="setting-up">Near breakout</button>
+          <button class="chip" data-view="dip">Dip buy</button>
+          <button class="chip" data-view="setups">Scanner setups</button>
+          <button class="chip" data-view="liquid">Liquid (&ge; Rp 10B)</button>
+          <button class="chip" data-view="all">All</button>
+        </div>
+        <div id="idxMarketList" class="stack"></div>
+        <button id="idxMarketMore" class="btn btn-secondary full hidden">Show more</button>
+        <p class="muted small footnote">Prices: Yahoo Finance, about 15 minutes delayed in session. Recommendations cover every listed stock; the robot only buys stocks on its IDX watchlist (Settings, or + Watchlist on a stock). It buys a daily close above the 55-day high while IHSG is above its 50-day average, in whole lots, stop 3 ATR, target +2R, 30-day limit, max 3 buys a day and 10% cash kept free. <span id="idxErrors"></span></p>
       </section>
 
       <!-- STOCK DETAIL -->
@@ -273,7 +291,7 @@
             <div class="coin-symbol"><span id="stockSymbol">-</span> <small class="muted" id="stockName"></small></div>
             <div class="coin-price-row"><span class="coin-price" id="stockPrice">-</span><span class="change" id="stockChange"></span></div>
           </div>
-          <div class="coin-top-right"><span class="stage-chip" id="stockStage"></span></div>
+          <div class="coin-top-right"><span class="stage-chip" id="stockStage"></span><button id="stockWatchBtn" class="btn btn-secondary btn-sm hidden" title="Let the robot watch and buy this stock">+ Watchlist</button></div>
         </div>
         <div class="coin-grid">
           <div class="card plan-card" id="stockPlan"></div>

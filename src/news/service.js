@@ -92,8 +92,16 @@ export function priceHistoryFrom(series, tfMs = 86_400_000) {
   return out;
 }
 
-function reactionFor(history, publishedMs, livePrice) {
+// quietSinceMs: the market has not traded since this time (IDX after its
+// close). A headline published after it has no price reaction yet: the price
+// is still that session's close, so "since" would always read 0%.
+function reactionFor(history, publishedMs, livePrice, quietSinceMs = null) {
   if (!history?.length) return null;
+  if (quietSinceMs != null && publishedMs >= quietSinceMs) {
+    let before = null;
+    for (const [closeMs, close] of history) if (closeMs <= publishedMs) before = close;
+    return before ? { beforeClose: before, nextClose: null, nextDayPct: null, sincePct: null, awaitingSession: true } : null;
+  }
   let before = null;
   let after = null;
   for (const [closeMs, close] of history) {
@@ -117,13 +125,15 @@ function pearson(xs, ys) {
 }
 
 // history: { crypto: { SYM: [[ms, close]] }, idx: {...} }; live: { crypto: { SYM: price }, idx: {...} }
-export function correlateNews(journal, history, live = {}, { nowMs = Date.now(), days = 14 } = {}) {
+// quietSince: { idx: ms } while a market is closed (see reactionFor).
+// dayChange: { crypto: { SYM: pct }, idx: {...} }, today's move per ticker for the table.
+export function correlateNews(journal, history, live = {}, { nowMs = Date.now(), days = 14, quietSince = {}, dayChange = {} } = {}) {
   const cutoff = nowMs - days * 86_400_000;
   const items = [];
   const byTicker = new Map();
   for (const n of journal || []) {
     const publishedMs = Date.parse(n.publishedAt);
-    const tickers = (n.tickers || []).map((t) => ({ ...t, reaction: reactionFor(history?.[t.market]?.[t.symbol], publishedMs, live?.[t.market]?.[t.symbol]) }));
+    const tickers = (n.tickers || []).map((t) => ({ ...t, reaction: reactionFor(history?.[t.market]?.[t.symbol], publishedMs, live?.[t.market]?.[t.symbol], quietSince?.[t.market] ?? null) }));
     items.push({ ...n, tickers });
     if (publishedMs < cutoff) continue;
     for (const t of tickers) {
@@ -135,7 +145,7 @@ export function correlateNews(journal, history, live = {}, { nowMs = Date.now(),
       if (n.sentiment?.label === 'bullish') agg.bullish += 1;
       if (n.sentiment?.label === 'bearish') agg.bearish += 1;
       if (t.reaction?.nextDayPct != null) agg.pairs.push([n.sentiment?.score || 0, t.reaction.nextDayPct]);
-      if (t.reaction && agg.sincePct == null) agg.sincePct = t.reaction.sincePct;
+      if (t.reaction && !agg.reacted) { agg.reacted = true; agg.sincePct = t.reaction.sincePct; agg.awaitingSession = Boolean(t.reaction.awaitingSession); }
     }
   }
   const tickers = [...byTicker.values()].map((a) => {
@@ -146,6 +156,8 @@ export function correlateNews(journal, history, live = {}, { nowMs = Date.now(),
       avgTone: Math.round((a.toneSum / a.count) * 100) / 100,
       latestAt: a.latestAt,
       priceSinceLatestNewsPct: a.sincePct ?? null,
+      awaitingSession: Boolean(a.awaitingSession),
+      dayChangePct: Number.isFinite(dayChange?.[a.market]?.[a.symbol]) ? dayChange[a.market][a.symbol] : null,
       measured: a.pairs.length,
       toneMatchedMovePct: toned.length ? Math.round((agree / toned.length) * 100) : null,
       toneMoveCorrelation: pearson(a.pairs.map((p) => p[0]), a.pairs.map((p) => p[1]))

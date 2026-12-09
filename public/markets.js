@@ -12,7 +12,7 @@ const mk = {
   insights: null,
   idxFilter: 'all',
   idxSearch: '',
-  newsFilter: 'all',
+  newsFilter: 'idx',
   stockSymbol: null,
   stockCandles: [],
   stockHighlight: null
@@ -27,10 +27,14 @@ const pctOf = (part, whole) => (whole > 0 ? (part / whole) * 100 : 0);
 const symLabel = (market, symbol) => (market === 'crypto' ? base(symbol) : symbol);
 
 async function loadMarkets() {
-  const [account, idx, news, insights] = await Promise.allSettled([api('/api/account'), api('/api/idx'), api('/api/news?limit=80'), api('/api/insights')]);
+  // News per market, so a busy crypto day can't push the IHSG headlines out of the list.
+  const [account, idx, newsIdx, newsCrypto, insights] = await Promise.allSettled([api('/api/account'), api('/api/idx'), api('/api/news?market=idx&limit=60'), api('/api/news?market=crypto&limit=60'), api('/api/insights')]);
   if (account.status === 'fulfilled') mk.account = account.value;
   if (idx.status === 'fulfilled') mk.idx = idx.value;
-  if (news.status === 'fulfilled') mk.news = news.value;
+  const newsParts = [newsIdx, newsCrypto].filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (newsParts.length) {
+    mk.news = { ...newsParts[0], items: newsParts.flatMap((n) => n.items || []).sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)) };
+  }
   if (insights.status === 'fulfilled') mk.insights = insights.value;
   renderOrderLists();
   renderCurrentView();
@@ -75,7 +79,16 @@ function toneDot(sentiment) {
 function tickerChip(t) {
   const r = t.reaction;
   const move = r?.sincePct != null ? ` <span class="${r.sincePct >= 0 ? 'up' : 'down'}">${fmtPct(r.sincePct, 1)}</span>` : '';
-  return `<button class="ticker-chip ${t.market}" data-ticker="${t.market}:${t.symbol}" title="Price since the headline">${escapeHtml(symLabel(t.market, t.symbol))}${move}</button>`;
+  const title = r?.awaitingSession ? 'Published after the IDX close: the price moves from the next session' : 'Price since the headline';
+  return `<button class="ticker-chip ${t.market}" data-ticker="${t.market}:${t.symbol}" title="${title}">${escapeHtml(symLabel(t.market, t.symbol))}${move}</button>`;
+}
+
+const NEWS_MARKET_LABEL = { idx: 'Saham IHSG', crypto: 'Crypto' };
+const NEWS_SOURCES = { idx: 'Google News (saham, IHSG, your stock codes), CNBC Indonesia', crypto: 'Google News, CoinDesk, Cointelegraph' };
+
+// Headlines of one market, with only that market's ticker chips.
+function newsOfMarket(items, market) {
+  return (items || []).filter((n) => n.market === market).map((n) => ({ ...n, tickers: (n.tickers || []).filter((t) => t.market === market) }));
 }
 
 function newsItemHtml(n, i = 0) {
@@ -135,8 +148,11 @@ function renderHome() {
     : '<div class="empty">No open positions in either market. The robot buys when a breakout rule is met; the odds of each trade show here.</div>';
   bindPositionCards($('homePositions'));
 
-  const news = (mk.news?.items || []).filter((n) => n.tickers?.length).slice(0, 5);
-  $('homeNews').innerHTML = news.length ? news.map(newsItemHtml).join('') : '<div class="empty">No tagged headlines yet. News refreshes every 15 minutes.</div>';
+  $('homeNews').innerHTML = ['idx', 'crypto'].map((market) => {
+    const news = newsOfMarket(mk.news?.items, market).filter((n) => n.tickers.length).slice(0, 3);
+    return `<div class="news-group-head"><span class="market-badge ${market} tiny">${NEWS_MARKET_LABEL[market]}</span></div>`
+      + (news.length ? news.map(newsItemHtml).join('') : '<div class="empty small">No tagged headlines yet. News refreshes every 15 minutes.</div>');
+  }).join('');
   bindTickerChips($('homeNews'));
 
   const scans = [...(mk.insights?.scanner || []).map((x) => ({ ...x, market: 'crypto' })), ...(mk.idx?.scanner || []).map((x) => ({ ...x, market: 'idx' }))];
@@ -372,13 +388,22 @@ function correlationSentence(t) {
   return `<b>${escapeHtml(symLabel(t.market, t.symbol))}</b>: ${t.count} headline${t.count === 1 ? '' : 's'} in 14 days, ${tone} (${t.bullish} up, ${t.bearish} down).${match}`;
 }
 
+// Small line under "Today": the move since the latest headline, when there is one.
+function sinceNewsNote(t) {
+  if (t.awaitingSession) return 'news after close';
+  if (t.priceSinceLatestNewsPct != null) return `news ${fmtPct(t.priceSinceLatestNewsPct, 1)}`;
+  return t.dayChangePct == null ? 'not on watchlist' : '';
+}
+
 function renderNews() {
   const d = mk.news;
   if (!d) { $('newsList').innerHTML = '<div class="skeleton-card"></div>'; return; }
-  const f = mk.newsFilter;
-  const items = (d.items || []).filter((n) => f === 'all' || n.market === f || n.tickers?.some((t) => t.market === f));
-  const tickers = (d.tickers || []).filter((t) => f === 'all' || t.market === f).slice(0, 12);
-  $('newsUpdated').textContent = d.updatedAt ? `Updated ${fmtAgo(Date.now() - Date.parse(d.updatedAt))}. Sources: Google News, CNBC Indonesia, CoinDesk, Cointelegraph.` : 'Fetching the first headlines on the next engine check.';
+  const f = mk.newsFilter === 'crypto' ? 'crypto' : 'idx';
+  const items = newsOfMarket(d.items, f);
+  const tickers = (d.tickers || []).filter((t) => t.market === f).slice(0, 12);
+  $('newsUpdated').textContent = d.updatedAt ? `Updated ${fmtAgo(Date.now() - Date.parse(d.updatedAt))}. ${NEWS_MARKET_LABEL[f]} sources: ${NEWS_SOURCES[f]}.` : 'Fetching the first headlines on the next engine check.';
+  $('newsTickersTitle').textContent = `${NEWS_MARKET_LABEL[f]}: headline tone vs price`;
+  $('newsListTitle').textContent = `Latest ${NEWS_MARKET_LABEL[f]} headlines`;
   $('newsTickers').innerHTML = tickers.length ? tickers.map((t) => {
     const w = Math.round(Math.abs(t.avgTone) * 50);
     const matched = t.toneMatchedMovePct;
@@ -387,11 +412,11 @@ function renderNews() {
       <span class="corr-count">${t.count}<small>news</small></span>
       <span class="tone-bar" title="Average tone ${t.avgTone}"><span class="${t.avgTone >= 0 ? 'pos' : 'neg'}" style="width:${w}%;${t.avgTone >= 0 ? 'left:50%' : `left:${50 - w}%`}"></span></span>
       <span class="corr-match">${matched != null ? `<b class="${matched >= 50 ? 'up' : 'down'}">${matched}%</b><small>n=${t.measured}</small>` : '<small>measuring</small>'}</span>
-      <span class="corr-move ${t.priceSinceLatestNewsPct >= 0 ? 'up' : 'down'}">${t.priceSinceLatestNewsPct != null ? fmtPct(t.priceSinceLatestNewsPct, 1) : '-'}</span>
+      <span class="corr-move"><b class="${t.dayChangePct >= 0 ? 'up' : 'down'}">${t.dayChangePct != null ? fmtPct(t.dayChangePct) : '-'}</b><small>${escapeHtml(sinceNewsNote(t))}</small></span>
     </button>`;
   }).join('') : '<div class="muted small">No ticker has headlines yet.</div>';
   bindTickerChips($('newsTickers'));
-  $('newsList').innerHTML = items.length ? items.slice(0, 60).map(newsItemHtml).join('') : '<div class="empty">No headlines for this filter.</div>';
+  $('newsList').innerHTML = items.length ? items.slice(0, 60).map(newsItemHtml).join('') : `<div class="empty">No ${NEWS_MARKET_LABEL[f]} headlines yet.</div>`;
   bindTickerChips($('newsList'));
 }
 

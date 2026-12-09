@@ -14,7 +14,7 @@ import { readCoinsCache } from './coinsCache.js';
 import { checkConnection } from './pgClient.js';
 import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperBreakout, readPaperGap, runTick, runTickIfDue, runManualTrade, readAutopilot, runIdxManualTrade, readIdx, readCryptoInsights } from './engine/tick.js';
 import { accountSnapshot } from './account.js';
-import { fetchIdxDaily, normalizeIdxSymbol } from './markets/idx.js';
+import { fetchIdxDaily, normalizeIdxSymbol, idxSessionOpen, lastIdxCloseMs } from './markets/idx.js';
 import { enrichCandles } from './indicators.js';
 import { correlateNews, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY } from './news/service.js';
 import { NEWS_STATE_KEY } from './engine/tick.js';
@@ -245,11 +245,18 @@ async function route(req, res) {
       crypto: Object.fromEntries(Object.entries(coins).map(([s, c]) => [s, c?.latest?.close]).filter(([, v]) => Number.isFinite(v))),
       idx: Object.fromEntries(idx.stocks.map((st) => [st.symbol, st.price]))
     };
-    const { items, tickers } = correlateNews(journal, history, live, { days: 14 });
+    const dayChange = {
+      crypto: Object.fromEntries(Object.entries(coins).map(([s, c]) => [s, c?.latest?.changePct])),
+      idx: Object.fromEntries(idx.stocks.map((st) => [st.symbol, st.changePct]))
+    };
+    const nowMs = Date.now();
+    const quietSince = { idx: idxSessionOpen(nowMs) ? null : lastIdxCloseMs(nowMs) };
+    const { items, tickers } = correlateNews(journal, history, live, { days: 14, nowMs, quietSince, dayChange });
     const market = url.searchParams.get('market');
     const symbol = url.searchParams.get('symbol')?.toUpperCase();
     let list = items;
-    if (market) list = list.filter((n) => n.market === market || n.tickers.some((t) => t.market === market));
+    // Each headline belongs to the market of the feed it came from (IHSG or crypto).
+    if (market) list = list.filter((n) => n.market === market);
     if (symbol) list = list.filter((n) => n.tickers.some((t) => t.symbol === symbol));
     return sendJson(res, 200, {
       items: list.slice(0, Number(url.searchParams.get('limit')) || 60),

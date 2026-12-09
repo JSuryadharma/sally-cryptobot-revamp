@@ -137,6 +137,19 @@ export function idxSessionOpen(nowMs = Date.now()) {
   return day >= 1 && day <= 5 && minutes >= 9 * 60 && minutes < 16 * 60 + 15;
 }
 
+// Close (16:15 WIB) of the latest regular session that has ended by nowMs.
+// Weekdays only; exchange holidays aren't known, so on a holiday this points
+// at a close that didn't happen, which only shifts the news "since" baseline.
+export function lastIdxCloseMs(nowMs = Date.now()) {
+  for (let back = 0; back < 8; back += 1) {
+    const day = new Date(nowMs - back * DAY_S * 1000);
+    const closeMs = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 0, CLOSE_UTC_MIN);
+    const weekday = new Date(closeMs).getUTCDay();
+    if (closeMs <= nowMs && weekday >= 1 && weekday <= 5) return closeMs;
+  }
+  return null;
+}
+
 // Engine settings for the IDX book. Shares the account-wide risk settings;
 // adds IDX's lot size, fees, liquidity floor and the pre-trade limits.
 export function idxEngineCfg(settings) {

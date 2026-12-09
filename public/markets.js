@@ -15,7 +15,13 @@ const mk = {
   newsFilter: 'idx',
   stockSymbol: null,
   stockCandles: [],
-  stockHighlight: null
+  stockHighlight: null,
+  market: null,
+  marketView: 'recommended',
+  marketSearch: '',
+  marketLimit: 40,
+  marketLoadedAt: 0,
+  marketRows: {}
 };
 
 const MK_STAGE_ORDER = { ready: 0, 'setting-up': 1, holding: 2, watching: 3, blocked: 4 };
@@ -232,10 +238,73 @@ function renderIdx() {
       }).join('');
   $('idxList').querySelectorAll('[data-stock]').forEach((el) => el.addEventListener('click', () => openStock(el.dataset.stock)));
 
+  if ($('idxScannerScope')) $('idxScannerScope').textContent = (d.scannerScope === 'market' ? 'All IHSG stocks, value ≥ Rp 5B' : 'Watchlist, value ≥ Rp 5B');
   $('idxScanner').innerHTML = (d.scanner || []).length ? d.scanner.map((x) => `<button class="scan-chip idx" data-ticker="idx:${x.symbol}"><b>${x.symbol}</b>${escapeHtml(x.labels.join(', '))} · RSI ${x.rsi14 ?? '-'}</button>`).join('')
     : '<div class="muted small">No setups on the last daily close.</div>';
   bindTickerChips($('idxScanner'));
+  renderIdxMarket();
+  if (Date.now() - mk.marketLoadedAt > 60_000) loadIdxMarket();
   $('idxErrors').textContent = d.errors?.length ? `Couldn't load: ${d.errors.map((e) => e.symbol).join(', ')}.` : '';
+}
+
+// --- all IHSG stocks (market-wide scan, src/engine/idxMarketScan.js) ------------------
+let marketReq = 0;
+async function loadIdxMarket() {
+  const id = ++marketReq;
+  mk.marketLoadedAt = Date.now();
+  const params = new URLSearchParams({ view: mk.marketView, q: mk.marketSearch.trim(), limit: String(mk.marketLimit) });
+  try {
+    const res = await api(`/api/idx/market?${params}`);
+    if (id !== marketReq) return;
+    mk.market = res;
+    for (const r of res.rows) mk.marketRows[r.symbol] = r;
+  } catch (e) {
+    if (id === marketReq) mk.market = { error: e.message, rows: [] };
+  }
+  if (state.view === 'idx') renderIdxMarket();
+}
+
+function renderIdxMarket() {
+  const m = mk.market;
+  if (!m) { $('idxMarketList').innerHTML = '<div class="empty">Loading all stocks...</div>'; return; }
+  if (m.error) { $('idxMarketList').innerHTML = `<div class="empty">${escapeHtml(m.error)}</div>`; return; }
+  const when = m.finishedAt || m.startedAt;
+  $('idxMarketStatus').textContent = m.running
+    ? `Scanning ${m.done}/${m.total} stocks...`
+    : `${m.scannedCount} of ${m.universeCount} stocks${when ? ` · updated ${fmtAgo(Date.now() - Date.parse(when))}` : ''}`;
+  document.querySelectorAll('#idxMarketFilter .chip').forEach((c) => {
+    const n = m.counts?.[c.dataset.view];
+    c.textContent = `${c.textContent.replace(/ \(\d+\)$/, '')}${n != null ? ` (${n})` : ''}`;
+  });
+  const rows = m.rows || [];
+  $('idxMarketList').innerHTML = !m.scannedCount
+    ? `<div class="empty">The first scan of all ${m.universeCount || ''} IDX stocks starts with the next robot check and takes about 20 minutes.</div>`
+    : !rows.length ? '<div class="empty">No stocks match.</div>'
+      : rows.map((x, i) => {
+        const dist = x.plan?.distancePct;
+        return `<div class="row stock-row enter" style="--i:${Math.min(i, 12)}" data-stock="${x.symbol}">
+          <div class="coin-name"><span class="coin-dot idx">${x.symbol}</span><div><b>${x.symbol}</b><small>${escapeHtml(x.name || '')}</small></div></div>
+          <div class="row-mid">
+            <div class="row-tags"><span class="stage-chip ${x.stage}">${STAGE_LABEL[x.stage]}</span>${x.dip?.ok && x.liquid ? '<span class="pill good">Dip buy</span>' : ''}${x.setups.map((l) => `<span class="pill">${escapeHtml(l)}</span>`).join('')}${x.onWatchlist ? '<span class="pill good">On watchlist</span>' : ''}</div>
+            <div class="muted">${dist != null ? `${dist}% to the 55-day high · ` : ''}Rp ${(x.valueIdr / 1e9).toFixed(1)}B a day${x.rsi14 != null ? ` · RSI ${Math.round(x.rsi14)}` : ''}</div>
+          </div>
+          <div class="row-right"><b>${fmtRp(x.price)}</b><span class="change ${x.changePct >= 0 ? 'up' : 'down'}">${fmtPct(x.changePct ?? 0)}</span>${sparkSvg(x.sparkline, { w: 72, h: 22 })}</div>
+        </div>`;
+      }).join('');
+  $('idxMarketList').querySelectorAll('[data-stock]').forEach((el) => el.addEventListener('click', () => openStock(el.dataset.stock)));
+  $('idxMarketMore').classList.toggle('hidden', !(m.matched > rows.length));
+}
+
+async function addIdxToWatchlist(symbol) {
+  const list = state.settings?.idx?.watchlist || [];
+  if (list.includes(symbol)) return;
+  try {
+    await saveSettings({ idx: { watchlist: [...list, symbol] } });
+    if (mk.marketRows[symbol]) mk.marketRows[symbol].onWatchlist = true;
+    toast(`${symbol} added`, 'The robot watches and can buy it from the next IDX check.');
+    renderStock();
+    loadMarkets();
+  } catch (e) { toast('Could not add stock', e.message); }
 }
 
 // --- stock detail --------------------------------------------------------------------
@@ -253,13 +322,23 @@ async function loadStockChart() {
   drawStockChart();
 }
 
-function stockBySymbol(symbol) { return (mk.idx?.stocks || []).find((s) => s.symbol === symbol) || null; }
+function stockBySymbol(symbol) { return (mk.idx?.stocks || []).find((s) => s.symbol === symbol) || mk.marketRows[symbol] || null; }
 
 function renderStock() {
   const x = stockBySymbol(mk.stockSymbol);
   $('stockSymbol').textContent = mk.stockSymbol || '-';
   $('stockName').textContent = x?.name || '';
-  if (!x) { $('stockPlan').innerHTML = '<div class="muted">Not on the IDX watchlist or not loaded yet.</div>'; return; }
+  const onWatchlist = (state.settings?.idx?.watchlist || []).includes(mk.stockSymbol);
+  $('stockWatchBtn')?.classList.toggle('hidden', onWatchlist);
+  if (!x) {
+    $('stockPlan').innerHTML = '<div class="muted">Loading...</div>';
+    if (mk.stockSymbol && !mk.marketRows[mk.stockSymbol]) {
+      const sym = mk.stockSymbol;
+      api(`/api/idx/market/${sym}`).then((row) => { mk.marketRows[sym] = row; if (mk.stockSymbol === sym) renderStock(); })
+        .catch(() => { if (mk.stockSymbol === sym) $('stockPlan').innerHTML = '<div class="muted">Not scanned yet. Add it to the watchlist or wait for the next market scan.</div>'; });
+    }
+    return;
+  }
   $('stockPrice').textContent = fmtRp(x.price);
   $('stockChange').className = `change ${x.changePct >= 0 ? 'up' : 'down'}`;
   $('stockChange').textContent = fmtPct(x.changePct ?? 0);
@@ -269,6 +348,7 @@ function renderStock() {
   const held = (mk.account?.markets?.idx?.positions || []).find((q) => q.symbol === x.symbol);
   const odds = held ? oddsFor('idx', x.symbol) : p?.odds;
   $('stockPlan').innerHTML = `
+    ${onWatchlist ? '' : '<p class="muted small">Not on the robot\'s IDX watchlist: this is a recommendation only, the robot won\'t buy it until you add it.</p>'}
     <p class="plan-sentence">${escapeHtml(x.why)}</p>
     <div class="kv-grid">
       ${held ? `<div class="kv"><span>Entry</span><b>${fmtRp(held.entryPrice)}</b></div><div class="kv"><span>Stop</span><b class="down">${fmtRp(held.stopPrice)}</b></div>${held.profile === 'idxDip' ? '<div class="kv"><span>Sells at</span><b class="up">Close above 5-day avg</b></div>' : `<div class="kv"><span>Target</span><b class="up">${fmtRp(held.entryPrice + 2 * (held.entryPrice - held.initialStop))}</b></div>`}<div class="kv"><span>Size</span><b>${held.quantity / 100} lot</b></div>`
@@ -447,6 +527,20 @@ function initMarkets() {
     renderNews();
   }));
   $('stockBack').addEventListener('click', () => showView('idx'));
+  $('stockWatchBtn')?.addEventListener('click', () => addIdxToWatchlist(mk.stockSymbol));
+  document.querySelectorAll('#idxMarketFilter .chip').forEach((chip) => chip.addEventListener('click', () => {
+    mk.marketView = chip.dataset.view;
+    mk.marketLimit = 40;
+    document.querySelectorAll('#idxMarketFilter .chip').forEach((c) => c.classList.toggle('active', c === chip));
+    loadIdxMarket();
+  }));
+  let marketSearchTimer = null;
+  $('idxMarketSearch').addEventListener('input', (e) => {
+    mk.marketSearch = e.target.value;
+    clearTimeout(marketSearchTimer);
+    marketSearchTimer = setTimeout(loadIdxMarket, 250);
+  });
+  $('idxMarketMore').addEventListener('click', () => { mk.marketLimit += 60; loadIdxMarket(); });
   $('stockBuyBtn').addEventListener('click', () => stockTrade('BUY'));
   $('stockSellBtn').addEventListener('click', () => stockTrade('SELL'));
   $('stockChart').addEventListener('click', (event) => {

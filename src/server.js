@@ -21,6 +21,7 @@ import { NEWS_STATE_KEY } from './engine/tick.js';
 import { loadChartCandles } from './engine/candles.js';
 import { resetData } from './engine/reset.js';
 import { brokerStatus, testBroker } from './brokers/execution.js';
+import { readIdxMarket, queryMarket, marketStatus } from './engine/idxMarketScan.js';
 
 const notifications = new NotificationCenter();
 const CHART_TFS = ['15m', '1h', '4h', '1d'];
@@ -213,6 +214,24 @@ async function route(req, res) {
 
   if (pathname === '/api/idx' && method === 'GET') {
     return sendJson(res, 200, await readIdx());
+  }
+
+  // Every listed IDX stock (market-wide scan): ?view=recommended|ready|setting-up|dip|setups|liquid|all&q=&limit=
+  if (pathname === '/api/idx/market' && method === 'GET') {
+    const [market, settings] = await Promise.all([readIdxMarket(), readSettings()]);
+    const result = queryMarket(market, {
+      view: url.searchParams.get('view') || 'recommended', q: url.searchParams.get('q') || '',
+      limit: url.searchParams.get('limit') || 60, watchlist: settings.idx?.watchlist || []
+    });
+    return sendJson(res, 200, { ...marketStatus(market), view: url.searchParams.get('view') || 'recommended', ...result });
+  }
+
+  const idxMarketRow = pathname.match(/^\/api\/idx\/market\/([A-Z]{4})$/i);
+  if (idxMarketRow && method === 'GET') {
+    const [market, settings] = await Promise.all([readIdxMarket(), readSettings()]);
+    const row = market?.rows?.[idxMarketRow[1].toUpperCase()];
+    if (!row) return sendJson(res, 404, { error: 'Not scanned yet.' });
+    return sendJson(res, 200, { ...row, onWatchlist: (settings.idx?.watchlist || []).includes(row.symbol) });
   }
 
   const idxTrade = pathname.match(/^\/api\/idx\/([A-Z]{4})\/trade$/i);

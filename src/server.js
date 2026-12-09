@@ -14,7 +14,6 @@ import { readCoinsCache } from './coinsCache.js';
 import { checkConnection } from './pgClient.js';
 import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperBreakout, readPaperGap, runTick, runTickIfDue, runManualTrade, readAutopilot, runIdxManualTrade, readIdx, readCryptoInsights } from './engine/tick.js';
 import { accountSnapshot } from './account.js';
-import { readIdxMarket, queryMarket, marketStatus } from './engine/idxMarketScan.js';
 import { fetchIdxDaily, normalizeIdxSymbol } from './markets/idx.js';
 import { enrichCandles } from './indicators.js';
 import { correlateNews, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY } from './news/service.js';
@@ -22,6 +21,7 @@ import { NEWS_STATE_KEY } from './engine/tick.js';
 import { loadChartCandles } from './engine/candles.js';
 import { resetData } from './engine/reset.js';
 import { brokerStatus, testBroker } from './brokers/execution.js';
+import { readIdxMarket, queryMarket, marketStatus } from './engine/idxMarketScan.js';
 
 const notifications = new NotificationCenter();
 const CHART_TFS = ['15m', '1h', '4h', '1d'];

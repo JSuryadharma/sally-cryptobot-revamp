@@ -5,6 +5,7 @@ import { buildMatchers, tagTickers, sentimentOf } from '../src/news/tagger.js';
 import { refreshNews, correlateNews, priceHistoryFrom } from '../src/news/service.js';
 import { scanSetups, runScanner } from '../src/tools/scanner.js';
 import { timeMachine } from '../src/tools/timeMachine.js';
+import { lastIdxCloseMs } from '../src/markets/idx.js';
 
 const GOOGLE_RSS = `<?xml version="1.0"?><rss><channel>
 <item><title>Saham BBCA Melonjak, Asing Borong Rp 1 Triliun - CNBC Indonesia</title><link>https://news.google.com/articles/abc</link><pubDate>Thu, 19 Nov 2026 03:00:00 GMT</pubDate><source url="https://www.cnbcindonesia.com">CNBC Indonesia</source><description>&lt;a href="x"&gt;Saham BBCA&lt;/a&gt; naik</description></item>
@@ -94,4 +95,30 @@ test('time machine: deterministic odds, uptrending history leans to the target',
   assert.equal(a.rewardRisk, 1);
   assert.equal(timeMachine({ daily: up, price: 100, stop: 101, target: 110 }), null);
   assert.equal(timeMachine({ daily: up.slice(0, 20), price: 100, stop: 90, target: 110 }), null);
+});
+
+test('correlateNews: a headline after the IDX close waits for the next session instead of reading 0%', () => {
+  const day = 86_400_000;
+  const close1 = Date.parse('2026-12-08T09:15:00Z');
+  const close2 = close1 + day;
+  const history = { idx: { BBCA: [[close1, 6050], [close2, 5875]] } };
+  const n = (iso) => ({ id: iso, title: iso, publishedAt: iso, tickers: [{ market: 'idx', symbol: 'BBCA' }], sentiment: { label: 'neutral', score: 0 } });
+  const journal = [n('2026-12-09T13:09:00Z'), n('2026-12-09T04:00:00Z')];
+  const nowMs = Date.parse('2026-12-09T14:00:00Z');
+  const { items, tickers } = correlateNews(journal, history, { idx: { BBCA: 5875 } }, { nowMs, quietSince: { idx: lastIdxCloseMs(nowMs) }, dayChange: { idx: { BBCA: -2.89 } } });
+  assert.equal(items[0].tickers[0].reaction.awaitingSession, true);
+  assert.equal(items[0].tickers[0].reaction.sincePct, null);
+  // Published during the session: measured against the previous close.
+  assert.equal(items[1].tickers[0].reaction.sincePct, -2.89);
+  const agg = tickers.find((t) => t.symbol === 'BBCA');
+  assert.equal(agg.awaitingSession, true);
+  assert.equal(agg.priceSinceLatestNewsPct, null);
+  assert.equal(agg.dayChangePct, -2.89);
+});
+
+test('lastIdxCloseMs returns the latest weekday 16:15 WIB close', () => {
+  assert.equal(new Date(lastIdxCloseMs(Date.parse('2026-12-09T14:00:00Z'))).toISOString(), '2026-12-09T09:15:00.000Z');
+  assert.equal(new Date(lastIdxCloseMs(Date.parse('2026-12-09T05:00:00Z'))).toISOString(), '2026-12-08T09:15:00.000Z');
+  // Sunday -> Friday's close.
+  assert.equal(new Date(lastIdxCloseMs(Date.parse('2026-12-13T05:00:00Z'))).toISOString(), '2026-12-11T09:15:00.000Z');
 });

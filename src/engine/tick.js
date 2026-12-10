@@ -271,21 +271,30 @@ async function maybeRefreshNews(settings, nowMs, haveIdx = {}) {
     const state = await readJson(NEWS_STATE_KEY, null);
     if (state?.lastRunMs && nowMs - state.lastRunMs < NEWS_REFRESH_MS) return {};
     const idxOn = Boolean(settings.idx?.enabled);
-    const { journal, added, errors, feeds, tickerFeeds, nextTickerCursor } = await refreshNews(await readJson(NEWS_JOURNAL_KEY, []), {
+    const { journal, added, errors, feeds, tickerFeeds, nextTickerCursor, targets, picked } = await refreshNews(await readJson(NEWS_JOURNAL_KEY, []), {
       watchlists: { crypto: settings.watchlist, idx: idxOn ? settings.idx.watchlist : [] }, nowMs, tickerCursor: state?.tickerCursor || 0
     });
     const writes = { [NEWS_JOURNAL_KEY]: journal };
     let priceErrors = [];
+    let prices = { pricesWanted: state?.pricesWanted || 0, pricesLoaded: state?.pricesLoaded || 0 };
     if (idxOn) {
       try {
         const r = await refreshExtraPrices(await readJson(NEWS_PRICE_EXTRA_KEY, null), { journal, haveIdx, nowMs });
         writes[NEWS_PRICE_EXTRA_KEY] = r.extra;
         priceErrors = r.errors;
+        prices = { pricesWanted: r.pricesWanted, pricesLoaded: r.pricesLoaded };
       } catch (error) {
         console.warn('[news] extra prices failed:', error.message);
       }
     }
-    writes[NEWS_STATE_KEY] = { lastRunMs: nowMs, added, errors, feeds, tickerFeeds, tickerCursor: nextTickerCursor, priceErrors: priceErrors.slice(0, 10) };
+    // When each ticker was last searched (only current targets are kept).
+    const searchedAt = {};
+    for (const t of targets) { const k = `${t.market}:${t.symbol}`; if (state?.searchedAt?.[k]) searchedAt[k] = state.searchedAt[k]; }
+    for (const t of picked) searchedAt[`${t.market}:${t.symbol}`] = nowMs;
+    writes[NEWS_STATE_KEY] = {
+      lastRunMs: nowMs, added, errors, feeds, tickerFeeds, tickerCursor: nextTickerCursor, priceErrors: priceErrors.slice(0, 10),
+      targets, searchedAt, ...prices
+    };
     return writes;
   } catch (error) {
     console.warn('[news] refresh failed:', error.message);

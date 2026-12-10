@@ -128,7 +128,23 @@ export async function refreshNews(journal, { watchlists, nowMs = Date.now(), fet
     .filter((n) => Date.parse(n.publishedAt) >= cutoff && Date.parse(n.publishedAt) <= nowMs + 3_600_000)
     .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
     .slice(0, KEEP_ITEMS);
-  return { journal: merged, added, errors, feeds: feeds.length, tickerFeeds: picked.map((t) => t.symbol), nextTickerCursor };
+  return { journal: merged, added, errors, feeds: feeds.length, tickerFeeds: picked.map((t) => t.symbol), nextTickerCursor, targets, picked };
+}
+
+// Progress of the per-ticker searches and price loads, for the News tab's loader.
+// searchedAt: { 'idx:BREN': ms } from the news state; a search counts for a day.
+export function backfillStatus({ targets = [], searchedAt = {}, pricesWanted = 0, pricesLoaded = 0, lastRunMs = null, nowMs = Date.now(), perRun = TICKER_FEEDS_PER_RUN }) {
+  const out = {};
+  for (const market of ['idx', 'crypto']) {
+    const mine = targets.filter((t) => t.market === market);
+    const searched = mine.filter((t) => nowMs - (searchedAt[`${t.market}:${t.symbol}`] || 0) < 86_400_000).length;
+    out[market] = { searched, total: mine.length, ...(market === 'idx' ? { pricesLoaded, pricesWanted } : {}) };
+  }
+  const left = targets.filter((t) => nowMs - (searchedAt[`${t.market}:${t.symbol}`] || 0) >= 86_400_000).length;
+  const runs = Math.ceil(left / perRun);
+  out.etaMin = left ? Math.round(runs * NEWS_REFRESH_MS / 60_000) : 0;
+  out.nextRunMs = lastRunMs ? lastRunMs + NEWS_REFRESH_MS : null;
+  return out;
 }
 
 // IDX stocks named in recent headlines that have no daily closes from the
@@ -172,7 +188,9 @@ export async function refreshExtraPrices(extra, { journal, haveIdx = {}, nowMs =
   // Keep the store bounded.
   const keep = Object.keys(next.idx).sort((a, b) => (wanted.get(b) || 0) - (wanted.get(a) || 0)).slice(0, EXTRA_PRICES_MAX);
   for (const s of Object.keys(next.idx)) if (!keep.includes(s)) { delete next.idx[s]; delete next.live[s]; }
-  return { extra: next, fetched: due.length - errors.length, errors };
+  const pricesWanted = wanted.size;
+  const pricesLoaded = [...wanted.keys()].filter((s) => next.idx[s]?.length).length;
+  return { extra: next, fetched: due.length - errors.length, errors, pricesWanted, pricesLoaded };
 }
 
 // Compact daily closes per market for the correlation math, from the series

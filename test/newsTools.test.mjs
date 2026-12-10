@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFeed, decodeText } from '../src/news/rss.js';
 import { buildMatchers, tagTickers, sentimentOf } from '../src/news/tagger.js';
-import { refreshNews, refreshExtraPrices, correlateNews, priceHistoryFrom } from '../src/news/service.js';
+import { refreshNews, refreshExtraPrices, backfillStatus, correlateNews, priceHistoryFrom } from '../src/news/service.js';
 import { scanSetups, runScanner } from '../src/tools/scanner.js';
 import { timeMachine } from '../src/tools/timeMachine.js';
 import { lastIdxCloseMs } from '../src/markets/idx.js';
@@ -169,4 +169,13 @@ test('refreshExtraPrices loads closes for news stocks off the watchlist, so they
   assert.equal(bren.toneMatchedMovePct, 100);
   assert.equal(bren.hasPrice, true);
   assert.equal(tickers.find((t) => t.symbol === 'BBCA').hasPrice, false);
+});
+
+test('backfillStatus reports search and price progress per market for the loader', () => {
+  const nowMs = Date.parse('2026-12-10T06:00:00Z');
+  const targets = [{ market: 'idx', symbol: 'BBCA' }, { market: 'idx', symbol: 'BREN' }, { market: 'crypto', symbol: 'BTCUSDT' }];
+  const s = backfillStatus({ targets, searchedAt: { 'idx:BBCA': nowMs - 60_000, 'idx:BREN': nowMs - 2 * 86_400_000 }, pricesWanted: 4, pricesLoaded: 1, lastRunMs: nowMs, nowMs });
+  assert.deepEqual(s.idx, { searched: 1, total: 2, pricesLoaded: 1, pricesWanted: 4 });
+  assert.deepEqual(s.crypto, { searched: 0, total: 1 });
+  assert.equal(s.etaMin, 15); // 2 left, 6 per run
 });

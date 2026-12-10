@@ -472,7 +472,8 @@ function correlationSentence(t) {
 function sinceNewsNote(t) {
   if (t.awaitingSession) return 'news after close';
   if (t.priceSinceLatestNewsPct != null) return `news ${fmtPct(t.priceSinceLatestNewsPct, 1)}`;
-  return t.dayChangePct == null ? 'not on watchlist' : '';
+  if (t.dayChangePct == null) return t.hasPrice === false ? 'loading price' : 'not on watchlist';
+  return '';
 }
 
 // Hit rate cell: % of toned headlines whose next-day move went the same way.
@@ -480,14 +481,40 @@ function matchCell(t) {
   const m = t.toneMatchedMovePct;
   if (m != null) return `<b class="${m >= 50 ? 'up' : 'down'}">${m}%</b><small>n=${t.tonedMeasured ?? t.measured}</small>`;
   if (t.measured > 0) return `<small title="Every measured headline had a neutral tone, so there is nothing to match">neutral</small><small>n=${t.measured}</small>`;
-  if (t.hasPrice === false) return '<small title="Daily prices for this stock are being fetched">loading price</small>';
+  if (t.hasPrice === false) return '<small title="Daily prices for this stock are being fetched"><span class="spinner sm"></span>loading price</small>';
   return '<small title="Waiting for the next daily close after these headlines">next close</small>';
+}
+
+// Loader above the table while the per-stock news searches and price loads run.
+function renderBackfill(d, f) {
+  const el = $('newsBackfill');
+  const b = d?.backfill?.[f];
+  const pricesLeft = b ? (b.pricesWanted || 0) - (b.pricesLoaded || 0) : 0;
+  if (!b || (b.searched >= b.total && pricesLeft <= 0)) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  const what = f === 'idx' ? 'stock' : 'coin';
+  const done = b.searched + (b.pricesLoaded || 0);
+  const total = b.total + (b.pricesWanted || 0);
+  const parts = [`${b.searched} of ${b.total} ${what}s searched`];
+  if (b.pricesWanted) parts.push(`prices ${b.pricesLoaded} of ${b.pricesWanted} loaded`);
+  const next = d.backfill.nextRunMs ? Math.max(0, Math.round((d.backfill.nextRunMs - Date.now()) / 60_000)) : null;
+  const eta = d.backfill.etaMin ? `About ${d.backfill.etaMin < 90 ? `${d.backfill.etaMin} min` : `${Math.round(d.backfill.etaMin / 60)} h`} left. ` : '';
+  el.innerHTML = `<span class="spinner"></span><div class="bf-body"><b>Fetching more news per ${what}</b>: ${parts.join(', ')}.
+    <div class="bf-bar"><span style="width:${total ? Math.round((done / total) * 100) : 0}%"></span></div>
+    <small>${eta}A few ${what}s are searched every 15 minutes${next != null ? `, next batch in ${next} min` : ''}. Hit rates fill in as this finishes.</small></div>`;
+  el.classList.remove('hidden');
 }
 
 function renderNews() {
   const d = mk.news;
-  if (!d) { $('newsList').innerHTML = '<div class="skeleton-card"></div>'; return; }
   const f = mk.newsFilter === 'crypto' ? 'crypto' : 'idx';
+  if (!d) {
+    $('newsBackfill').innerHTML = '<span class="spinner"></span><div class="bf-body"><b>Loading news</b>…</div>';
+    $('newsBackfill').classList.remove('hidden');
+    $('newsTickers').innerHTML = '<div class="skeleton-card"></div>';
+    $('newsList').innerHTML = '<div class="skeleton-card"></div>';
+    return;
+  }
+  renderBackfill(d, f);
   const items = newsOfMarket(d.items, f);
   const tickers = (d.tickers || []).filter((t) => t.market === f).slice(0, 12);
   $('newsUpdated').textContent = d.updatedAt ? `Updated ${fmtAgo(Date.now() - Date.parse(d.updatedAt))}. ${NEWS_MARKET_LABEL[f]} sources: ${NEWS_SOURCES[f]}.` : 'Fetching the first headlines on the next engine check.';

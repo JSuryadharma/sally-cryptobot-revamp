@@ -16,7 +16,7 @@ import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperB
 import { accountSnapshot } from './account.js';
 import { fetchIdxDaily, normalizeIdxSymbol, idxSessionOpen, lastIdxCloseMs } from './markets/idx.js';
 import { enrichCandles } from './indicators.js';
-import { correlateNews, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_PRICE_EXTRA_KEY } from './news/service.js';
+import { correlateNews, backfillStatus, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_PRICE_EXTRA_KEY } from './news/service.js';
 import { NEWS_STATE_KEY } from './engine/tick.js';
 import { loadChartCandles } from './engine/candles.js';
 import { resetData } from './engine/reset.js';
@@ -284,7 +284,8 @@ async function route(req, res) {
       items: list.slice(0, Number(url.searchParams.get('limit')) || 60),
       tickers,
       updatedAt: state?.lastRunMs ? new Date(state.lastRunMs).toISOString() : null,
-      feedErrors: state?.errors || []
+      feedErrors: state?.errors || [],
+      backfill: backfillStatus({ targets: state?.targets, searchedAt: state?.searchedAt, pricesWanted: state?.pricesWanted, pricesLoaded: state?.pricesLoaded, lastRunMs: state?.lastRunMs, nowMs })
     });
   }
 

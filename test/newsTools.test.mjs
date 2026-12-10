@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFeed, decodeText } from '../src/news/rss.js';
 import { buildMatchers, tagTickers, sentimentOf } from '../src/news/tagger.js';
-import { refreshNews, correlateNews, priceHistoryFrom } from '../src/news/service.js';
+import { refreshNews, refreshExtraPrices, backfillStatus, correlateNews, priceHistoryFrom } from '../src/news/service.js';
 import { scanSetups, runScanner } from '../src/tools/scanner.js';
 import { timeMachine } from '../src/tools/timeMachine.js';
 import { lastIdxCloseMs } from '../src/markets/idx.js';
@@ -121,4 +121,61 @@ test('lastIdxCloseMs returns the latest weekday 16:15 WIB close', () => {
   assert.equal(new Date(lastIdxCloseMs(Date.parse('2026-12-09T05:00:00Z'))).toISOString(), '2026-12-08T09:15:00.000Z');
   // Sunday -> Friday's close.
   assert.equal(new Date(lastIdxCloseMs(Date.parse('2026-12-13T05:00:00Z'))).toISOString(), '2026-12-11T09:15:00.000Z');
+});
+
+test('tagger picks up any listed IDX code in a stock headline, but not everyday words', () => {
+  const m = buildMatchers({ crypto: ['BTCUSDT'], idx: ['BBCA'] });
+  assert.deepEqual(tagTickers('Cermati Rekomendasi Saham Teknikal CTRA, TOWR, BUKA untuk Hari Ini', m).map((t) => t.symbol).sort(), ['BUKA', 'CTRA', 'TOWR']);
+  assert.deepEqual(tagTickers('DEWA dan HRTA melaju', m), []); // no stock context
+  assert.deepEqual(tagTickers('Saham GOOD naik, LIVE update', m), []); // codes that are words
+  assert.deepEqual(tagTickers('Garudafood Putra Putri Jaya Tbk (GOOD) cetak laba', m).map((t) => t.symbol), ['GOOD']);
+});
+
+test('refreshNews rotates per-ticker searches and backfills older headlines', async () => {
+  const nowMs = Date.parse('2026-12-10T06:00:00Z');
+  const urls = [];
+  const old = `<rss><channel><item><title>Laba Barito Renewables (BREN) melonjak</title><link>https://x.test/bren</link><pubDate>Mon, 23 Nov 2026 03:00:00 GMT</pubDate></item></channel></rss>`;
+  const fetcher = async (url) => { urls.push(url); return url.includes('BREN') ? old : '<rss></rss>'; };
+  const journal = [{ id: 'a', title: 'Saham BREN naik', publishedAt: '2026-12-09T03:00:00Z', tickers: [{ market: 'idx', symbol: 'BREN' }], sentiment: { score: 1 } }];
+  const r = await refreshNews(journal, { watchlists: { crypto: ['BTCUSDT'], idx: ['BBCA'] }, nowMs, fetcher, tickerFeedsPerRun: 3 });
+  assert.deepEqual(r.tickerFeeds, ['BBCA', 'BTCUSDT', 'BREN']);
+  assert.equal(r.nextTickerCursor, 0);
+  assert.ok(urls.some((u) => decodeURIComponent(u).includes('"BREN" OR "Barito Renewables"') && u.includes('when%3A30d')));
+  const bren = r.journal.find((n) => n.link === 'https://x.test/bren');
+  assert.deepEqual(bren.tickers, [{ market: 'idx', symbol: 'BREN' }]);
+  const r2 = await refreshNews(r.journal, { watchlists: { crypto: ['BTCUSDT'], idx: ['BBCA'] }, nowMs, fetcher, tickerFeedsPerRun: 2, tickerCursor: 2 });
+  assert.deepEqual(r2.tickerFeeds, ['BREN', 'BBCA']);
+});
+
+test('refreshExtraPrices loads closes for news stocks off the watchlist, so they get measured', async () => {
+  const day = 86_400_000;
+  const nowMs = Date.parse('2026-12-10T06:00:00Z'); // Thursday, session open
+  const t0 = Date.parse('2026-12-01T09:15:00Z');
+  const candles = Array.from({ length: 9 }, (_, k) => ({ closeTime: t0 + k * day, close: 100 + k }));
+  const calls = [];
+  const loader = async (symbol) => { calls.push(symbol); return { candles, livePrice: 110 }; };
+  const journal = [
+    { id: 'a', publishedAt: new Date(t0 + 3_600_000).toISOString(), tickers: [{ market: 'idx', symbol: 'BREN' }, { market: 'idx', symbol: 'BBCA' }], sentiment: { score: 1, label: 'bullish' } }
+  ];
+  const { extra } = await refreshExtraPrices(null, { journal, haveIdx: { BBCA: [[t0, 1]] }, nowMs, loader });
+  assert.deepEqual(calls, ['BREN']);
+  assert.equal(extra.idx.BREN.length, 9);
+  assert.equal(extra.live.BREN.changePct, 1.85); // 110 vs the last close 108
+  // Fresh data is not fetched again within the hour.
+  await refreshExtraPrices(extra, { journal, haveIdx: {}, nowMs: nowMs + 60_000, loader: async (s) => { calls.push(s); return { candles, livePrice: 110 }; } });
+  assert.deepEqual(calls, ['BREN', 'BBCA']);
+  const { tickers } = correlateNews(journal, { idx: { BREN: extra.idx.BREN } }, {}, { nowMs });
+  const bren = tickers.find((t) => t.symbol === 'BREN');
+  assert.equal(bren.toneMatchedMovePct, 100);
+  assert.equal(bren.hasPrice, true);
+  assert.equal(tickers.find((t) => t.symbol === 'BBCA').hasPrice, false);
+});
+
+test('backfillStatus reports search and price progress per market for the loader', () => {
+  const nowMs = Date.parse('2026-12-10T06:00:00Z');
+  const targets = [{ market: 'idx', symbol: 'BBCA' }, { market: 'idx', symbol: 'BREN' }, { market: 'crypto', symbol: 'BTCUSDT' }];
+  const s = backfillStatus({ targets, searchedAt: { 'idx:BBCA': nowMs - 60_000, 'idx:BREN': nowMs - 2 * 86_400_000 }, pricesWanted: 4, pricesLoaded: 1, lastRunMs: nowMs, nowMs });
+  assert.deepEqual(s.idx, { searched: 1, total: 2, pricesLoaded: 1, pricesWanted: 4 });
+  assert.deepEqual(s.crypto, { searched: 0, total: 1 });
+  assert.equal(s.etaMin, 15); // 2 left, 6 per run
 });

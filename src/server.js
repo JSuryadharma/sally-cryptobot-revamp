@@ -16,7 +16,7 @@ import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperB
 import { accountSnapshot } from './account.js';
 import { fetchIdxDaily, normalizeIdxSymbol, idxSessionOpen, lastIdxCloseMs } from './markets/idx.js';
 import { enrichCandles } from './indicators.js';
-import { correlateNews, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY } from './news/service.js';
+import { correlateNews, backfillStatus, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_PRICE_EXTRA_KEY } from './news/service.js';
 import { NEWS_STATE_KEY } from './engine/tick.js';
 import { loadChartCandles } from './engine/candles.js';
 import { resetData } from './engine/reset.js';
@@ -257,20 +257,23 @@ async function route(req, res) {
   }
 
   if (pathname === '/api/news' && method === 'GET') {
-    const [journal, history, state, idx, { coins }] = await Promise.all([
-      readJson(NEWS_JOURNAL_KEY, []), readJson(PRICE_HISTORY_KEY, {}), readJson(NEWS_STATE_KEY, null), readIdx(), readCoinsCache()
+    const [journal, storedHistory, state, idx, { coins }, extra] = await Promise.all([
+      readJson(NEWS_JOURNAL_KEY, []), readJson(PRICE_HISTORY_KEY, {}), readJson(NEWS_STATE_KEY, null), readIdx(), readCoinsCache(), readJson(NEWS_PRICE_EXTRA_KEY, null)
     ]);
+    // Watchlist closes from the tick, plus closes fetched for other stocks in the news.
+    const history = { ...storedHistory, idx: { ...(extra?.idx || {}), ...(storedHistory.idx || {}) } };
+    const extraLive = extra?.live || {};
     const live = {
       crypto: Object.fromEntries(Object.entries(coins).map(([s, c]) => [s, c?.latest?.close]).filter(([, v]) => Number.isFinite(v))),
-      idx: Object.fromEntries(idx.stocks.map((st) => [st.symbol, st.price]))
+      idx: { ...Object.fromEntries(Object.entries(extraLive).map(([s, v]) => [s, v.price])), ...Object.fromEntries(idx.stocks.map((st) => [st.symbol, st.price])) }
     };
     const dayChange = {
       crypto: Object.fromEntries(Object.entries(coins).map(([s, c]) => [s, c?.latest?.changePct])),
-      idx: Object.fromEntries(idx.stocks.map((st) => [st.symbol, st.changePct]))
+      idx: { ...Object.fromEntries(Object.entries(extraLive).map(([s, v]) => [s, v.changePct])), ...Object.fromEntries(idx.stocks.map((st) => [st.symbol, st.changePct])) }
     };
     const nowMs = Date.now();
     const quietSince = { idx: idxSessionOpen(nowMs) ? null : lastIdxCloseMs(nowMs) };
-    const { items, tickers } = correlateNews(journal, history, live, { days: 14, nowMs, quietSince, dayChange });
+    const { items, tickers } = correlateNews(journal, history, live, { nowMs, quietSince, dayChange });
     const market = url.searchParams.get('market');
     const symbol = url.searchParams.get('symbol')?.toUpperCase();
     let list = items;
@@ -281,7 +284,8 @@ async function route(req, res) {
       items: list.slice(0, Number(url.searchParams.get('limit')) || 60),
       tickers,
       updatedAt: state?.lastRunMs ? new Date(state.lastRunMs).toISOString() : null,
-      feedErrors: state?.errors || []
+      feedErrors: state?.errors || [],
+      backfill: backfillStatus({ targets: state?.targets, searchedAt: state?.searchedAt, pricesWanted: state?.pricesWanted, pricesLoaded: state?.pricesLoaded, lastRunMs: state?.lastRunMs, nowMs })
     });
   }
 

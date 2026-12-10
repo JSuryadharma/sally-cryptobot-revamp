@@ -320,7 +320,8 @@
         </div>
         <div class="card">
           <div class="section-head tight"><h2 id="newsTickersTitle">Headline tone vs price</h2></div>
-          <div class="corr-head"><span>Ticker</span><span>14d</span><span>Tone</span><span>Matched next day</span><span>Today</span></div>
+          <div id="newsBackfill" class="backfill hidden" role="status" aria-live="polite"></div>
+          <div class="corr-head"><span>Ticker</span><span>30d</span><span>Tone</span><span>Matched next day</span><span>Today</span></div>
           <div id="newsTickers" class="corr-list"></div>
           <p class="muted small">Tone comes from words in the headline. "Matched next day" counts headlines whose tone had the same direction as the next daily close. It is a measurement, not a trading signal; the robot does not trade on news. "Today" is the ticker's change on the day; under it, the move since the latest headline ("news after close" means the IDX market has not traded since it came out).</p>
         </div>

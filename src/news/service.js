@@ -8,14 +8,28 @@
 // the next-day move, plus the Pearson correlation between tone and that move.
 import { parseFeed } from './rss.js';
 import { buildMatchers, tagTickers, sentimentOf } from './tagger.js';
+import { IDX_NAMES, fetchIdxDaily, lastIdxCloseMs, idxSessionOpen } from '../markets/idx.js';
+import { IDX_UNIVERSE_NAMES } from '../markets/idxUniverse.js';
+import { CRYPTO_NAMES } from '../markets/crypto.js';
 
 export const NEWS_JOURNAL_KEY = 'news-journal.json';
 export const PRICE_HISTORY_KEY = 'price-history.json';
+// Daily closes for IDX stocks in the news that aren't on the watchlist (the
+// tick only loads the watchlist), so their headlines can be measured too.
+export const NEWS_PRICE_EXTRA_KEY = 'news-price-extra.json';
 export const NEWS_REFRESH_MS = 15 * 60_000;
-const KEEP_DAYS = 21;
-const KEEP_ITEMS = 500;
+// Window for the per-ticker stats on the News tab.
+export const NEWS_STATS_DAYS = 30;
+const KEEP_DAYS = 45;
+const KEEP_ITEMS = 2000;
 const FETCH_TIMEOUT_MS = 10_000;
 const HISTORY_DAYS = 60;
+// Per-emiten Google News searches each refresh (rotating through the list),
+// which also backfill older headlines whose next-day move is already known.
+export const TICKER_FEEDS_PER_RUN = 6;
+const TICKER_TARGETS_MAX = 60;
+const EXTRA_PRICES_PER_RUN = 15;
+const EXTRA_PRICES_MAX = 150;
 
 export function newsFeeds({ idx = [] } = {}) {
   const feeds = [
@@ -33,6 +47,38 @@ export function newsFeeds({ idx = [] } = {}) {
   return feeds;
 }
 
+// Who gets their own news search: the IDX and crypto watchlists, then every
+// IDX stock that showed up in recent headlines (most mentioned first).
+export function tickerTargets({ watchlists = {}, journal = [], nowMs = Date.now() }) {
+  const out = [];
+  const seen = new Set();
+  const add = (market, symbol) => { const k = `${market}:${symbol}`; if (!seen.has(k)) { seen.add(k); out.push({ market, symbol }); } };
+  for (const s of watchlists.idx || []) add('idx', s);
+  for (const s of watchlists.crypto || []) add('crypto', s);
+  const cutoff = nowMs - NEWS_STATS_DAYS * 86_400_000;
+  const counts = new Map();
+  for (const n of journal) {
+    if (Date.parse(n.publishedAt) < cutoff) continue;
+    for (const t of n.tickers || []) if (t.market === 'idx') counts.set(t.symbol, (counts.get(t.symbol) || 0) + 1);
+  }
+  [...counts.entries()].sort((a, b) => b[1] - a[1]).forEach(([s]) => add('idx', s));
+  return out.slice(0, TICKER_TARGETS_MAX);
+}
+
+function quoted(s) { return `"${String(s).replace(/"/g, '')}"`; }
+
+// Google News search for one ticker over the last 30 days.
+export function tickerFeed({ market, symbol }) {
+  if (market === 'idx') {
+    const name = IDX_NAMES[symbol]?.[0] || (IDX_UNIVERSE_NAMES[symbol] || '').replace(/\s*\(Persero\)/i, '').replace(/\s+Tb[k.]*$/i, '').trim();
+    const q = `(${[quoted(symbol), ...(name ? [quoted(name)] : [])].join(' OR ')}) saham when:${NEWS_STATS_DAYS}d`;
+    return { id: `ticker-idx-${symbol}`, market, symbol, url: `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=id&gl=ID&ceid=ID:id` };
+  }
+  const name = CRYPTO_NAMES[symbol]?.[0] || symbol.replace(/USDT$/, '');
+  const q = `${quoted(name)} crypto when:${NEWS_STATS_DAYS}d`;
+  return { id: `ticker-crypto-${symbol}`, market, symbol, url: `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en` };
+}
+
 async function fetchText(url) {
   const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SallyPaperBot/1.0)', Accept: 'application/rss+xml, application/xml, text/xml' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -48,12 +94,17 @@ function idOf(item) {
 
 // Fetches every feed (failures are reported, not thrown) and merges new
 // headlines into the journal. Same headline from two feeds is kept once.
-export async function refreshNews(journal, { watchlists, nowMs = Date.now(), fetcher = fetchText }) {
+// tickerCursor rotates the per-ticker searches across refreshes.
+export async function refreshNews(journal, { watchlists, nowMs = Date.now(), fetcher = fetchText, tickerCursor = 0, tickerFeedsPerRun = TICKER_FEEDS_PER_RUN }) {
   const matchers = buildMatchers(watchlists);
-  const feeds = newsFeeds(watchlists);
+  const targets = tickerTargets({ watchlists, journal, nowMs });
+  const picked = [];
+  for (let k = 0; k < Math.min(tickerFeedsPerRun, targets.length); k += 1) picked.push(targets[(tickerCursor + k) % targets.length]);
+  const nextTickerCursor = targets.length ? (tickerCursor + picked.length) % targets.length : 0;
+  const feeds = [...newsFeeds(watchlists), ...picked.map(tickerFeed)];
   const seen = new Map((journal || []).map((n) => [n.id, n]));
   const errors = [];
-  const results = await Promise.allSettled(feeds.map(async (feed) => ({ feed, items: parseFeed(await fetcher(feed.url)) })));
+  const results = await Promise.allSettled(feeds.map(async (feed) => ({ feed, items: parseFeed(await fetcher(feed.url), { maxItems: 100 }) })));
   let added = 0;
   results.forEach((r, k) => {
     if (r.status === 'rejected') { errors.push({ feed: feeds[k].id, error: r.reason?.message || String(r.reason) }); return; }
@@ -77,7 +128,69 @@ export async function refreshNews(journal, { watchlists, nowMs = Date.now(), fet
     .filter((n) => Date.parse(n.publishedAt) >= cutoff && Date.parse(n.publishedAt) <= nowMs + 3_600_000)
     .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
     .slice(0, KEEP_ITEMS);
-  return { journal: merged, added, errors, feeds: feeds.length };
+  return { journal: merged, added, errors, feeds: feeds.length, tickerFeeds: picked.map((t) => t.symbol), nextTickerCursor, targets, picked };
+}
+
+// Progress of the per-ticker searches and price loads, for the News tab's loader.
+// searchedAt: { 'idx:BREN': ms } from the news state; a search counts for a day.
+export function backfillStatus({ targets = [], searchedAt = {}, pricesWanted = 0, pricesLoaded = 0, lastRunMs = null, nowMs = Date.now(), perRun = TICKER_FEEDS_PER_RUN }) {
+  const out = {};
+  for (const market of ['idx', 'crypto']) {
+    const mine = targets.filter((t) => t.market === market);
+    const searched = mine.filter((t) => nowMs - (searchedAt[`${t.market}:${t.symbol}`] || 0) < 86_400_000).length;
+    out[market] = { searched, total: mine.length, ...(market === 'idx' ? { pricesLoaded, pricesWanted } : {}) };
+  }
+  const left = targets.filter((t) => nowMs - (searchedAt[`${t.market}:${t.symbol}`] || 0) >= 86_400_000).length;
+  const runs = Math.ceil(left / perRun);
+  out.etaMin = left ? Math.round(runs * NEWS_REFRESH_MS / 60_000) : 0;
+  out.nextRunMs = lastRunMs ? lastRunMs + NEWS_REFRESH_MS : null;
+  return out;
+}
+
+// IDX stocks named in recent headlines that have no daily closes from the
+// tick: fetch them from Yahoo, refreshing each once per finished session.
+// extra: { idx: { SYM: [[closeMs, close]] }, live: { SYM: { price, changePct } }, fetchedAt: { SYM: ms } }
+export async function refreshExtraPrices(extra, { journal, haveIdx = {}, nowMs = Date.now(), loader = fetchIdxDaily, perRun = EXTRA_PRICES_PER_RUN }) {
+  const next = { idx: { ...(extra?.idx || {}) }, live: { ...(extra?.live || {}) }, fetchedAt: { ...(extra?.fetchedAt || {}) } };
+  const cutoff = nowMs - NEWS_STATS_DAYS * 86_400_000;
+  const wanted = new Map();
+  for (const n of journal || []) {
+    if (Date.parse(n.publishedAt) < cutoff) continue;
+    for (const t of n.tickers || []) if (t.market === 'idx' && !haveIdx[t.symbol]) wanted.set(t.symbol, Math.max(wanted.get(t.symbol) || 0, Date.parse(n.publishedAt)));
+  }
+  // Forget stocks that left the news.
+  for (const s of Object.keys(next.idx)) if (!wanted.has(s)) { delete next.idx[s]; delete next.live[s]; delete next.fetchedAt[s]; }
+  const lastClose = lastIdxCloseMs(nowMs) ?? 0;
+  // Missing first, then the ones whose data predates the latest close; while the
+  // market is open, also refresh the live price every hour.
+  const due = [...wanted.keys()]
+    .filter((s) => !next.fetchedAt[s] || next.fetchedAt[s] < lastClose || (idxSessionOpen(nowMs) && nowMs - next.fetchedAt[s] > 3_600_000))
+    .sort((a, b) => (next.fetchedAt[a] || 0) - (next.fetchedAt[b] || 0) || wanted.get(b) - wanted.get(a))
+    .slice(0, perRun);
+  const errors = [];
+  for (const symbol of due) {
+    try {
+      const { candles, livePrice } = await loader(symbol, { range: '3mo' });
+      const closed = candles.filter((c) => c.closeTime <= nowMs);
+      if (!closed.length) throw new Error('no closed bars');
+      next.idx[symbol] = closed.slice(-HISTORY_DAYS).map((c) => [c.closeTime, c.close]);
+      const prev = closed.at(-1).close;
+      const price = Number.isFinite(livePrice) ? livePrice : prev;
+      // During the session the live price is today's; after the close it equals the last bar.
+      const base = price === prev && closed.length > 1 ? closed.at(-2).close : prev;
+      next.live[symbol] = { price, changePct: Math.round((price / base - 1) * 10_000) / 100 };
+      next.fetchedAt[symbol] = nowMs;
+    } catch (error) {
+      next.fetchedAt[symbol] = nowMs;
+      errors.push({ symbol, error: error.message });
+    }
+  }
+  // Keep the store bounded.
+  const keep = Object.keys(next.idx).sort((a, b) => (wanted.get(b) || 0) - (wanted.get(a) || 0)).slice(0, EXTRA_PRICES_MAX);
+  for (const s of Object.keys(next.idx)) if (!keep.includes(s)) { delete next.idx[s]; delete next.live[s]; }
+  const pricesWanted = wanted.size;
+  const pricesLoaded = [...wanted.keys()].filter((s) => next.idx[s]?.length).length;
+  return { extra: next, fetched: due.length - errors.length, errors, pricesWanted, pricesLoaded };
 }
 
 // Compact daily closes per market for the correlation math, from the series
@@ -127,7 +240,7 @@ function pearson(xs, ys) {
 // history: { crypto: { SYM: [[ms, close]] }, idx: {...} }; live: { crypto: { SYM: price }, idx: {...} }
 // quietSince: { idx: ms } while a market is closed (see reactionFor).
 // dayChange: { crypto: { SYM: pct }, idx: {...} }, today's move per ticker for the table.
-export function correlateNews(journal, history, live = {}, { nowMs = Date.now(), days = 14, quietSince = {}, dayChange = {} } = {}) {
+export function correlateNews(journal, history, live = {}, { nowMs = Date.now(), days = NEWS_STATS_DAYS, quietSince = {}, dayChange = {} } = {}) {
   const cutoff = nowMs - days * 86_400_000;
   const items = [];
   const byTicker = new Map();
@@ -159,6 +272,8 @@ export function correlateNews(journal, history, live = {}, { nowMs = Date.now(),
       awaitingSession: Boolean(a.awaitingSession),
       dayChangePct: Number.isFinite(dayChange?.[a.market]?.[a.symbol]) ? dayChange[a.market][a.symbol] : null,
       measured: a.pairs.length,
+      tonedMeasured: toned.length,
+      hasPrice: Boolean(a.reacted),
       toneMatchedMovePct: toned.length ? Math.round((agree / toned.length) * 100) : null,
       toneMoveCorrelation: pearson(a.pairs.map((p) => p[0]), a.pairs.map((p) => p[1]))
     };

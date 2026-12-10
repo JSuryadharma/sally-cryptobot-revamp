@@ -90,7 +90,7 @@ function tickerChip(t) {
 }
 
 const NEWS_MARKET_LABEL = { idx: 'Saham IHSG', crypto: 'Crypto' };
-const NEWS_SOURCES = { idx: 'Google News (saham, IHSG, your stock codes), CNBC Indonesia', crypto: 'Google News, CoinDesk, Cointelegraph' };
+const NEWS_SOURCES = { idx: 'Google News (saham, IHSG, a 30-day search per stock code), CNBC Indonesia', crypto: 'Google News (incl. a 30-day search per coin), CoinDesk, Cointelegraph' };
 
 // Headlines of one market, with only that market's ticker chips.
 function newsOfMarket(items, market) {
@@ -464,8 +464,8 @@ async function stockTrade(action) {
 // --- news ------------------------------------------------------------------------------
 function correlationSentence(t) {
   const tone = t.avgTone > 0.15 ? 'mostly positive' : t.avgTone < -0.15 ? 'mostly negative' : 'mixed';
-  const match = t.toneMatchedMovePct != null ? ` Tone matched the next-day move ${t.toneMatchedMovePct}% of the time (${t.measured} measured${t.toneMoveCorrelation != null ? `, correlation ${t.toneMoveCorrelation >= 0 ? '+' : ''}${t.toneMoveCorrelation}` : ''}).` : ' Not enough closes after the headlines yet to measure the reaction.';
-  return `<b>${escapeHtml(symLabel(t.market, t.symbol))}</b>: ${t.count} headline${t.count === 1 ? '' : 's'} in 14 days, ${tone} (${t.bullish} up, ${t.bearish} down).${match}`;
+  const match = t.toneMatchedMovePct != null ? ` Tone matched the next-day move ${t.toneMatchedMovePct}% of the time (${t.tonedMeasured ?? t.measured} measured${t.toneMoveCorrelation != null ? `, correlation ${t.toneMoveCorrelation >= 0 ? '+' : ''}${t.toneMoveCorrelation}` : ''}).` : (t.measured > 0 ? ` ${t.measured} measured, all with a neutral tone.` : ' Not enough closes after the headlines yet to measure the reaction.');
+  return `<b>${escapeHtml(symLabel(t.market, t.symbol))}</b>: ${t.count} headline${t.count === 1 ? '' : 's'} in 30 days, ${tone} (${t.bullish} up, ${t.bearish} down).${match}`;
 }
 
 // Small line under "Today": the move since the latest headline, when there is one.
@@ -473,6 +473,15 @@ function sinceNewsNote(t) {
   if (t.awaitingSession) return 'news after close';
   if (t.priceSinceLatestNewsPct != null) return `news ${fmtPct(t.priceSinceLatestNewsPct, 1)}`;
   return t.dayChangePct == null ? 'not on watchlist' : '';
+}
+
+// Hit rate cell: % of toned headlines whose next-day move went the same way.
+function matchCell(t) {
+  const m = t.toneMatchedMovePct;
+  if (m != null) return `<b class="${m >= 50 ? 'up' : 'down'}">${m}%</b><small>n=${t.tonedMeasured ?? t.measured}</small>`;
+  if (t.measured > 0) return `<small title="Every measured headline had a neutral tone, so there is nothing to match">neutral</small><small>n=${t.measured}</small>`;
+  if (t.hasPrice === false) return '<small title="Daily prices for this stock are being fetched">loading price</small>';
+  return '<small title="Waiting for the next daily close after these headlines">next close</small>';
 }
 
 function renderNews() {
@@ -491,7 +500,7 @@ function renderNews() {
       <span class="corr-sym"><b>${escapeHtml(symLabel(t.market, t.symbol))}</b><span class="market-badge ${t.market} tiny">${t.market === 'idx' ? 'IDX' : 'Crypto'}</span></span>
       <span class="corr-count">${t.count}<small>news</small></span>
       <span class="tone-bar" title="Average tone ${t.avgTone}"><span class="${t.avgTone >= 0 ? 'pos' : 'neg'}" style="width:${w}%;${t.avgTone >= 0 ? 'left:50%' : `left:${50 - w}%`}"></span></span>
-      <span class="corr-match">${matched != null ? `<b class="${matched >= 50 ? 'up' : 'down'}">${matched}%</b><small>n=${t.measured}</small>` : '<small>measuring</small>'}</span>
+      <span class="corr-match">${matchCell(t)}</span>
       <span class="corr-move"><b class="${t.dayChangePct >= 0 ? 'up' : 'down'}">${t.dayChangePct != null ? fmtPct(t.dayChangePct) : '-'}</b><small>${escapeHtml(sinceNewsNote(t))}</small></span>
     </button>`;
   }).join('') : '<div class="muted small">No ticker has headlines yet.</div>';

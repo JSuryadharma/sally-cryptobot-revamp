@@ -27,7 +27,7 @@ import { idxPass, IDX_STATE_KEY, IDX_CACHE_KEY } from './idxPass.js';
 import { runIdxMarketScan, readIdxMarket, marketScannerHits } from './idxMarketScan.js';
 import { loadIdxSeries, idxEngineCfg, IDX_REGIME_SYMBOL } from '../markets/idx.js';
 import { positionOdds, breakoutPlans, scannerFor } from './insights.js';
-import { refreshNews, priceHistoryFrom, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_REFRESH_MS } from '../news/service.js';
+import { refreshNews, refreshExtraPrices, priceHistoryFrom, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_PRICE_EXTRA_KEY, NEWS_REFRESH_MS } from '../news/service.js';
 
 const LEASE_NAME = 'engine';
 const LEASE_TTL_MS = 120_000;
@@ -216,7 +216,7 @@ async function enginePass({ notifications = new NotificationCenter(), forceIdx =
   // Daily closes for the news correlation, and the news itself every 15 minutes.
   const previousHistory = await readJson(PRICE_HISTORY_KEY, {});
   const priceHistory = { crypto: priceHistoryFrom(series), idx: idx ? priceHistoryFrom(idx.series) : (previousHistory.idx || {}) };
-  const newsWrites = await maybeRefreshNews(settings, startedAt);
+  const newsWrites = await maybeRefreshNews(settings, startedAt, priceHistory.idx);
 
   await writeJsonMany({
     [PORTFOLIO_KEY]: portfolio, [ENGINE_STATE_KEY]: engineState, [SIGNAL_JOURNAL_KEY]: journal,
@@ -266,14 +266,27 @@ async function enginePass({ notifications = new NotificationCenter(), forceIdx =
   };
 }
 
-async function maybeRefreshNews(settings, nowMs) {
+async function maybeRefreshNews(settings, nowMs, haveIdx = {}) {
   try {
     const state = await readJson(NEWS_STATE_KEY, null);
     if (state?.lastRunMs && nowMs - state.lastRunMs < NEWS_REFRESH_MS) return {};
-    const { journal, added, errors, feeds } = await refreshNews(await readJson(NEWS_JOURNAL_KEY, []), {
-      watchlists: { crypto: settings.watchlist, idx: settings.idx?.enabled ? settings.idx.watchlist : [] }, nowMs
+    const idxOn = Boolean(settings.idx?.enabled);
+    const { journal, added, errors, feeds, tickerFeeds, nextTickerCursor } = await refreshNews(await readJson(NEWS_JOURNAL_KEY, []), {
+      watchlists: { crypto: settings.watchlist, idx: idxOn ? settings.idx.watchlist : [] }, nowMs, tickerCursor: state?.tickerCursor || 0
     });
-    return { [NEWS_JOURNAL_KEY]: journal, [NEWS_STATE_KEY]: { lastRunMs: nowMs, added, errors, feeds } };
+    const writes = { [NEWS_JOURNAL_KEY]: journal };
+    let priceErrors = [];
+    if (idxOn) {
+      try {
+        const r = await refreshExtraPrices(await readJson(NEWS_PRICE_EXTRA_KEY, null), { journal, haveIdx, nowMs });
+        writes[NEWS_PRICE_EXTRA_KEY] = r.extra;
+        priceErrors = r.errors;
+      } catch (error) {
+        console.warn('[news] extra prices failed:', error.message);
+      }
+    }
+    writes[NEWS_STATE_KEY] = { lastRunMs: nowMs, added, errors, feeds, tickerFeeds, tickerCursor: nextTickerCursor, priceErrors: priceErrors.slice(0, 10) };
+    return writes;
   } catch (error) {
     console.warn('[news] refresh failed:', error.message);
     return {};

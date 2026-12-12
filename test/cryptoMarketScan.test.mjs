@@ -119,4 +119,21 @@ test('the crypto scan sweeps all pairs, refreshes volume from the ticker and ale
   t += 6 * 60_000;
   const s3 = await cryptoMarketScanStep({ settings, cfg, nowMs: t, tickers, klines, read, write });
   assert.deepEqual(s3.alerts, []);
+  // ETH spikes 1 hour later: it waits for the 4-hour window instead of a new notification now.
+  vol.ETHUSDT *= 3;
+  t += 60 * 60_000;
+  assert.deepEqual((await cryptoMarketScanStep({ settings, cfg, nowMs: t, tickers, klines, read, write })).alerts, []);
+  t += 3 * 3_600_000 + 60_000;
+  const s5 = await cryptoMarketScanStep({ settings, cfg, nowMs: t, tickers, klines, read, write });
+  assert.deepEqual(s5.alerts.map((a) => a.symbol), ['ETHUSDT'], 'PEPE was already alerted today');
+});
+
+test('volume alerts: liquid or watchlist only, one notification per 4 hours', async () => {
+  const { pickVolumeAlerts } = await import('../src/engine/volume.js');
+  const state = {};
+  const list = [{ symbol: 'JOEUSDT', last24h: 2e6 }, { symbol: 'ZECUSDT', last24h: 5e8 }, { symbol: 'NEARUSDT', last24h: 5e6 }];
+  const t0 = Date.UTC(2026, 11, 12, 10);
+  assert.deepEqual(pickVolumeAlerts(state, list, t0, { minValue: 20e6, watchlist: ['NEARUSDT'] }).map((a) => a.symbol), ['ZECUSDT', 'NEARUSDT']);
+  assert.deepEqual(pickVolumeAlerts(state, [{ symbol: 'SOLUSDT', last24h: 9e8 }], t0 + 60_000, { minValue: 20e6 }), []);
+  assert.deepEqual(pickVolumeAlerts(state, [{ symbol: 'SOLUSDT', last24h: 9e8 }, ...list], t0 + 4 * 3_600_000, { minValue: 20e6 }).map((a) => a.symbol), ['SOLUSDT']);
 });

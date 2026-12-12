@@ -240,6 +240,7 @@ function renderIdx() {
   $('idxScanner').innerHTML = (d.scanner || []).length ? d.scanner.map((x) => `<button class="scan-chip idx" data-ticker="idx:${x.symbol}"><b>${x.symbol}</b>${escapeHtml(x.labels.join(', '))} · RSI ${x.rsi14 ?? '-'}</button>`).join('')
     : '<div class="muted small">No setups on the last daily close.</div>';
   bindTickerChips($('idxScanner'));
+  if ($('idxVolume')) { $('idxVolume').innerHTML = highVolumeHtml(16, 'idx'); bindTickerChips($('idxVolume')); }
   renderIdxMarket();
   if (Date.now() - marketState.idx.loadedAt > 60_000) loadIdxMarket();
   $('idxErrors').textContent = d.errors?.length ? `Couldn't load: ${d.errors.map((e) => e.symbol).join(', ')}.` : '';
@@ -344,16 +345,20 @@ function bindMarketControls(kind) {
 }
 
 // --- high volume, last 24h (src/engine/volume.js) -------------------------------------
-function highVolumeHtml(limit = 8) {
+function highVolumeHtml(limit = 8, only = null) {
   const v = mk.highVolume;
   if (!v) return '<div class="muted small">Loading...</div>';
-  const group = (market, items) => {
+  const group = (market, all) => {
+    // Coins/stocks the robot could trade (liquid) first, then by how big the spike is.
+    const items = [...all].sort((a, b) => (b.liquid === true) - (a.liquid === true) || b.ratio - a.ratio);
+    const scanning = market === 'idx' ? v.idxScanning : v.cryptoScanning;
     const label = market === 'idx' ? 'Saham IHSG' : 'Crypto';
     const chips = items.slice(0, limit).map((x) => `<button class="vol-chip ${market}" data-ticker="${market}:${x.symbol}"><b>${escapeHtml(market === 'crypto' ? base(x.symbol) : x.symbol)}</b><span class="vol-x">${x.ratio}x</span><span class="change ${x.changePct >= 0 ? 'up' : 'down'}">${fmtPct(x.changePct ?? 0, 1)}</span></button>`).join('');
     return `<div class="news-group-head"><span class="market-badge ${market} tiny">${label}</span><span class="muted small">${items.length} ${market === 'idx' ? 'stocks' : 'coins'}</span></div>
-      <div class="chip-cloud">${chips || `<span class="muted small">None right now.</span>`}</div>`;
+      <div class="chip-cloud">${chips || `<span class="muted small">${scanning ? 'Scanning the whole market now; the list fills in when the scan finishes.' : 'None right now.'}</span>`}</div>`;
   };
-  return `${group('crypto', v.crypto || [])}${group('idx', v.idx || [])}
+  const parts = (only ? [only] : ['crypto', 'idx']).map((m) => group(m, v[m] || [])).join('');
+  return `${parts}
     <p class="muted small vol-rule">Rule: traded at least ${v.threshold}x its ${v.avgDays}-day average in the last 24h (stocks: today's session). High volume shows big interest, not direction: check whether the price is up or down.</p>`;
 }
 

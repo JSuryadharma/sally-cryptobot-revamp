@@ -20,7 +20,7 @@ import { regimeAllows, regimeDaysOf, regimeInfo } from './paperBreakout.js';
 import { breakoutPlans } from './insights.js';
 import { runScanner } from '../tools/scanner.js';
 import { dipCheck } from './strategies/dip.js';
-import { cryptoVolume, VOLUME_FLOOR } from './volume.js';
+import { cryptoVolume, VOLUME_FLOOR, pickVolumeAlerts } from './volume.js';
 import { queryMarket } from './idxMarketScan.js';
 
 export const CRYPTO_MARKET_KEY = 'crypto-market-scan.json';
@@ -31,8 +31,6 @@ const TICKER_GAP_MS = 5 * 60_000;
 const DAILY_LIMIT = 120;
 const SLOTS_UTC_MIN = [{ id: 'am', minute: 10 }, { id: 'pm', minute: 12 * 60 + 10 }];
 export const DEFAULT_CRYPTO_BATCH = 40;
-// Alert again for the same coin only after a day.
-const ALERT_REPEAT_MS = 24 * 3_600_000;
 
 // Stablecoins, fiat and wrapped pairs: no trading signal in them.
 const SKIP_BASES = new Set(['USDC', 'FDUSD', 'TUSD', 'DAI', 'USDP', 'BUSD', 'EUR', 'AEUR', 'EURI', 'GBP', 'USDE', 'USD1', 'BFUSD', 'XUSD', 'RLUSD', 'PYUSD', 'USDS', 'PAXG', 'WBTC', 'WBETH', 'BNSOL', 'TRY', 'BRL', 'ZAR', 'UAH', 'IDRT', 'NGN', 'RUB', 'PLN', 'ARS', 'JPY', 'MXN', 'COP', 'CZK']);
@@ -121,14 +119,7 @@ export function applyTickers(state, tickers, nowMs) {
     if (row.plan?.level) row.plan.distancePct = round(((row.plan.level - row.price) / row.price) * 100);
   }
   state.highVolume = highVolumeList(state.rows);
-  const fresh = [];
-  for (const h of state.highVolume) {
-    if (nowMs - (state.alerted[h.symbol] || 0) < ALERT_REPEAT_MS) continue;
-    state.alerted[h.symbol] = nowMs;
-    fresh.push(h);
-  }
-  for (const [s, at] of Object.entries(state.alerted)) if (nowMs - at > 2 * ALERT_REPEAT_MS) delete state.alerted[s];
-  return { bySymbol, fresh };
+  return { bySymbol };
 }
 
 export function highVolumeList(rows, limit = 50) {
@@ -136,7 +127,7 @@ export function highVolumeList(rows, limit = 50) {
     .filter((r) => r.volume?.high)
     .sort((a, b) => b.volume.ratio - a.volume.ratio)
     .slice(0, limit)
-    .map((r) => ({ symbol: r.symbol, market: r.market, name: r.name, ratio: r.volume.ratio, last24h: r.volume.last24h, avg20: r.volume.avg20, changePct: r.changePct, price: r.price }));
+    .map((r) => ({ symbol: r.symbol, market: r.market, name: r.name, ratio: r.volume.ratio, last24h: r.volume.last24h, avg20: r.volume.avg20, changePct: r.changePct, price: r.price, liquid: Boolean(r.liquid) }));
 }
 
 async function loadDaily(symbol, baseUrl, nowMs) {
@@ -163,9 +154,6 @@ export async function cryptoMarketScanStep({ settings, cfg, nowMs = Date.now(), 
     const all = await tickerFn(baseUrl);
     const res = applyTickers(state, all, nowMs);
     bySymbol = res.bySymbol;
-    // No alerts for the very first fill: everything would be "new".
-    alerts = state.lastAlertCheck ? res.fresh : [];
-    state.lastAlertCheck = nowMs;
   }
   if (sweepDue) {
     const ranked = [...bySymbol.values()].sort((a, b) => Number(b.quoteVolume) - Number(a.quoteVolume)).map((t) => t.symbol);
@@ -193,6 +181,11 @@ export async function cryptoMarketScanStep({ settings, cfg, nowMs = Date.now(), 
     state.done = state.total - state.queue.length;
     if (!state.queue.length) state.finishedAt = new Date(nowMs).toISOString();
     state.highVolume = highVolumeList(state.rows);
+  }
+  // Alerts only between sweeps (never batch by batch while one runs), and
+  // only after a first full sweep, through the shared gate in volume.js.
+  if (bySymbol && !state.queue.length && state.finishedAt) {
+    alerts = pickVolumeAlerts(state, state.highVolume, nowMs, { minValue: engineCfg.minTradeQuoteVolumeUsdt, watchlist });
   }
   if (!bySymbol && !scanned) return null;
   state.lastStepMs = nowMs;

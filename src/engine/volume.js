@@ -58,3 +58,22 @@ export function cryptoVolume(closedDaily, quoteVolume24h) {
   if (!closedDaily?.length) return null;
   return volumeStats({ last24h: Number(quoteVolume24h), avg: avgDailyValue(closedDaily, closedDaily.length - 1), market: 'crypto' });
 }
+
+// Alerts: no spam. A coin/stock is alerted when it is liquid enough for the
+// robot (or on the watchlist), at most once a day each, and at most one
+// volume notification per market every 4 hours (the rest wait for the next
+// window, if they are still high then).
+export const ALERT_GAP_MS = 4 * 3_600_000;
+export const ALERT_REPEAT_MS = 24 * 3_600_000;
+
+export function pickVolumeAlerts(state, list, nowMs, { minValue = 0, watchlist = [] } = {}) {
+  state.alerted = state.alerted || {};
+  for (const [s, at] of Object.entries(state.alerted)) if (nowMs - at > 3 * ALERT_REPEAT_MS) delete state.alerted[s];
+  if (nowMs - (state.lastAlertAt || 0) < ALERT_GAP_MS) return [];
+  const wl = new Set(watchlist);
+  const picked = (list || []).filter((h) => (wl.has(h.symbol) || h.last24h >= minValue) && nowMs - (state.alerted[h.symbol] || 0) >= ALERT_REPEAT_MS);
+  if (!picked.length) return [];
+  for (const h of picked) state.alerted[h.symbol] = nowMs;
+  state.lastAlertAt = nowMs;
+  return picked;
+}

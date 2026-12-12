@@ -261,6 +261,7 @@ function renderHeader() {
 
 // --- dashboard -------------------------------------------------------------------
 function renderDashboard() {
+  if ($('cryptoVolume')) { $('cryptoVolume').innerHTML = highVolumeHtml(16, 'crypto'); bindTickerChips($('cryptoVolume')); }
   const status = robotStatus();
   $('statusRing').className = `status-ring ${status.cls}`;
   $('statusTitle').textContent = status.title;

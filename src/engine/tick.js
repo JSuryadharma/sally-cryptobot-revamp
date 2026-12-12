@@ -6,7 +6,6 @@ import { getPortfolio, PORTFOLIO_KEY } from '../tradingRobot.js';
 import { syncStartingBalance } from './deposit.js';
 import { reconcileBrokers } from '../brokers/execution.js';
 import { buildOrderList } from './orderPlans.js';
-import { regimeAllows } from './paperBreakout.js';
 import { resolveUsdIdrRate } from '../binanceData.js';
 import { NotificationCenter } from '../notifications.js';
 import { resolveEngineCfg, profilesFor, BTC_SYMBOL } from './config.js';
@@ -24,7 +23,11 @@ import { decideStrategy, decisionChanged } from './autopilot.js';
 import { updateGapJournal, summarizeGap } from './paperGap.js';
 import { bookView } from '../account.js';
 import { idxPass, IDX_STATE_KEY, IDX_CACHE_KEY } from './idxPass.js';
-import { runIdxMarketScan, readIdxMarket, marketScannerHits } from './idxMarketScan.js';
+import { runIdxMarketScan, readIdxMarket, marketScannerHits, highVolumeList as idxHighVolume } from './idxMarketScan.js';
+import { runCryptoMarketScan, readCryptoMarket, highVolumeList as cryptoHighVolume } from './cryptoMarketScan.js';
+import { HIGH_VOLUME_X, VOLUME_AVG_DAYS } from './volume.js';
+import { regimeAllows, regimeDaysOf, regimeInfo } from './paperBreakout.js';
+import { dipCheck } from './strategies/dip.js';
 import { loadIdxSeries, idxEngineCfg, IDX_REGIME_SYMBOL } from '../markets/idx.js';
 import { positionOdds, breakoutPlans, scannerFor } from './insights.js';
 import { refreshNews, refreshExtraPrices, priceHistoryFrom, NEWS_JOURNAL_KEY, PRICE_HISTORY_KEY, NEWS_PRICE_EXTRA_KEY, NEWS_REFRESH_MS } from '../news/service.js';
@@ -202,7 +205,14 @@ async function enginePass({ notifications = new NotificationCenter(), forceIdx =
     updatedAt: new Date(startedAt).toISOString(),
     scanner: scannerFor(Object.fromEntries(Object.entries(series).filter(([s]) => settings.watchlist.includes(s))), { minValue: settings.minTradeQuoteVolumeUsdt }).slice(0, 20),
     odds: positionOdds({ positions: cryptoBook.positions, series, live, cfg }),
-    plans: breakoutPlans({ symbols: settings.watchlist, series, live, cfg, profileKey: activeProfile })
+    plans: breakoutPlans({ symbols: settings.watchlist, series, live, cfg, profileKey: activeProfile }),
+    // For the plain-language coin cards: the market filter in numbers and each coin's dip check.
+    regime: regimeInfo(series[BTC_SYMBOL]?.['1d'], regimeDaysOf(cfg), 'Bitcoin'),
+    dips: cfg.profiles?.cryptoDip ? Object.fromEntries(settings.watchlist.filter((s) => series[s]?.['1d']?.length > 21).map((s) => {
+      const d = series[s]['1d'];
+      const chk = dipCheck(d, d.length - 1, profilesFor(cfg).cryptoDip);
+      return [s, chk ? { ok: chk.ok, kind: 'climax', below: chk.climax.below, lower: chk.climax.lower, volX: chk.climax.volX, needVolX: profilesFor(cfg).cryptoDip.climaxVolMult } : null];
+    })) : {}
   };
   {
     const prices = Object.fromEntries(Object.keys(series).map((s) => [s, live?.[s]?.['5m']?.close ?? live?.[s]?.['1d']?.close ?? series[s]['1d']?.at(-1)?.close]));
@@ -326,13 +336,42 @@ export async function runTick({ reason = 'scheduler' } = {}) {
   await appendTickLog(entry);
   // Market-wide IDX scan (all listed stocks, recommendations only): one batch
   // per tick, under its own lease, after the trading pass is saved.
+  const settings = await readSettings();
   try {
-    const scan = await runIdxMarketScan({ settings: await readSettings() });
-    if (scan && !scan.skipped) entry.idxMarketScan = scan;
+    const scan = await runIdxMarketScan({ settings });
+    if (scan && !scan.skipped) {
+      entry.idxMarketScan = { ...scan, alerts: scan.alerts?.length || 0 };
+      await notifyHighVolume('idx', scan.alerts);
+    }
   } catch (error) {
     console.warn('[idx-market] scan step failed:', error.message);
   }
+  // Market-wide crypto scan (all Binance USDT pairs, recommendations and the
+  // 24h high-volume list): same idea, its own lease.
+  try {
+    const cfg = resolveEngineCfg(engineCfgFromSettings(settings, await readAutopilot()));
+    const scan = await runCryptoMarketScan({ settings, cfg });
+    if (scan && !scan.skipped) {
+      entry.cryptoMarketScan = { ...scan, alerts: scan.alerts?.length || 0 };
+      await notifyHighVolume('crypto', scan.alerts);
+    }
+  } catch (error) {
+    console.warn('[crypto-market] scan step failed:', error.message);
+  }
   return entry;
+}
+
+// One summary notification per batch of coins/stocks that just hit high volume.
+async function notifyHighVolume(market, alerts, notifications = new NotificationCenter()) {
+  if (!alerts?.length) return;
+  const label = market === 'idx' ? 'stocks' : 'coins';
+  const names = alerts.slice(0, 8).map((a) => `${a.name || a.symbol} ${a.ratio}x${Number.isFinite(a.changePct) ? ` (${a.changePct >= 0 ? '+' : ''}${a.changePct}%)` : ''}`).join(', ');
+  const more = alerts.length > 8 ? ` and ${alerts.length - 8} more` : '';
+  await notifications.notify({
+    title: `High volume: ${alerts.length} ${market === 'idx' ? 'Saham' : 'crypto'} ${label}`,
+    message: `${names}${more}. Traded ${market === 'idx' ? 'today' : 'in the last 24h'} at ${HIGH_VOLUME_X}x or more of their 20-day average. Volume alone isn't a buy signal: check the price direction.`,
+    level: 'info', category: 'volume', metadata: { market, symbols: alerts.map((a) => a.symbol) }
+  }).catch((error) => console.warn('[volume] notify failed:', error.message));
 }
 
 // Used by the dashboard's refresh button: safe to call often, since it only
@@ -534,6 +573,21 @@ export async function readIdx() {
     ...(cache || { stocks: {}, scanner: [], odds: {}, ihsg: null, errors: [] }),
     stocks: Object.values(cache?.stocks || {}),
     ...(marketHits.length ? { scanner: marketHits, scannerScope: 'market' } : { scannerScope: 'watchlist' })
+  };
+}
+
+// Coins and stocks traded at >= 2x their 20-day average in the last 24h (volume.js).
+export async function readHighVolume() {
+  const [cryptoMarket, idxMarket, idxCache] = await Promise.all([readCryptoMarket(), readIdxMarket(), readJson(IDX_CACHE_KEY, null)]);
+  const idxRows = { ...(idxMarket?.rows || {}) };
+  // Watchlist stocks are refreshed every 5 minutes in session: they win.
+  for (const st of Object.values(idxCache?.stocks || {})) idxRows[st.symbol] = { ...idxRows[st.symbol], ...st };
+  return {
+    threshold: HIGH_VOLUME_X, avgDays: VOLUME_AVG_DAYS,
+    crypto: cryptoHighVolume(cryptoMarket?.rows),
+    idx: idxHighVolume(idxRows),
+    cryptoUpdatedAt: cryptoMarket?.tickerAt || null,
+    idxUpdatedAt: idxCache?.updatedAt || idxMarket?.finishedAt || null
   };
 }
 

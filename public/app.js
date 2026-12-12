@@ -29,11 +29,10 @@ const state = {
   chartHighlight: null,
   stageFilter: 'all',
   search: '',
-  backtestMonths: 1,
-  lastSegments: {}
+  backtestMonths: 1
 };
 
-const STAGE_LABEL = { blocked: 'Not in play', watching: 'Watching', 'setting-up': 'Setting up', ready: 'Ready to buy', holding: 'Holding' };
+const STAGE_LABEL = SIG_STAGE_LABEL; // public/signals.js
 const STAGE_ORDER = { ready: 0, 'setting-up': 1, holding: 2, watching: 3, blocked: 4 };
 const TF_MS = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000 };
 const TF_LABEL = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
@@ -368,18 +367,6 @@ function renderEquity() {
   $('realizedValue').textContent = fmtIdrShort(p.realizedProfitIdr || 0);
 }
 
-function segmentsHtml(h, key) {
-  if (!h?.conditions) return '';
-  const prev = state.lastSegments[key] || [];
-  const now = h.conditions.map((c) => (c.na ? 'na' : c.ok ? 'on' : 'off'));
-  state.lastSegments[key] = now;
-  return `<div class="segments" aria-label="${h.met} of ${h.total} conditions met">${now.map((s, i) => {
-    const pop = s === 'on' && prev[i] && prev[i] !== 'on' ? ' pop' : '';
-    const signal = s === 'on' && h.stage === 'setting-up' && i >= 4 ? ' signal' : '';
-    return `<span class="seg ${s}${pop}${signal}" title="${escapeHtml(h.conditions[i].label)}"></span>`;
-  }).join('')}</div>`;
-}
-
 function triggerLine(coin, h) {
   if (!h) return 'Not enough data yet.';
   if (h.stage === 'holding') {
@@ -404,7 +391,7 @@ function triggerLine(coin, h) {
       : `Waiting for the ${TF_WORD[h.timeframe]} chart to turn up again`;
   }
   const failing = h.conditions.filter((c) => !c.ok && !c.na)[0];
-  return failing ? `Waiting because ${escapeHtml(failing.failText)}` : 'Not in play';
+  return failing ? `Waiting because ${escapeHtml(failing.failText)}` : 'On hold';
 }
 
 function distanceText(trigger, price) {
@@ -414,6 +401,7 @@ function distanceText(trigger, price) {
 }
 
 function updateLiveDistances() {
+  updateSignalDistances();
   document.querySelectorAll('[data-dist]').forEach((el) => {
     const coin = coinBySymbol(el.dataset.dist);
     if (coin) el.textContent = distanceText(Number(el.dataset.trigger), livePrice(coin));
@@ -444,10 +432,9 @@ function renderFiring() {
     return `<div class="card fire-card enter" style="--i:${i}" data-open="${coin.symbol}">
       <div class="fire-head">
         <div class="coin-name"><span class="coin-dot">${escapeHtml(base(coin.symbol).slice(0, 4))}</span><div><b>${escapeHtml(base(coin.symbol))}</b><small>${escapeHtml(shortProfile(h))}</small></div></div>
-        <span class="stage-chip ${h.stage}">${STAGE_LABEL[h.stage]}</span>
+        ${stageChipHtml(h.stage)}
       </div>
-      ${segmentsHtml(h, `fire-${coin.symbol}`)}
-      <div class="fire-trigger">${triggerLine(coin, h)}</div>
+      ${signalHtml(coinFacts(coin, h), { holdingHtml: triggerLine(coin, h) })}
       ${oddsHtml(mk.insights?.plans?.[coin.symbol]?.odds, { compact: true, prefix: 'If bought: ' })}
       <div class="fire-foot">
         <svg class="ring sm" viewBox="0 0 44 44" aria-hidden="true"><circle class="ring-track" cx="22" cy="22" r="19"/><circle class="ring-fill ${h.stage === 'ready' ? 'bull' : 'signal'}" data-deadline="${h.decisionAt}" data-period="${period}" cx="22" cy="22" r="19"/></svg>
@@ -493,7 +480,7 @@ function exitCheckText(exit) {
 function renderPositions() {
   const list = $('positionsList');
   const positions = Object.values(state.portfolio?.positions || {});
-  if (!positions.length) { list.innerHTML = '<div class="empty">No open positions. The robot buys when a coin on the radar reaches "Ready" and its buy rule is met.</div>'; return; }
+  if (!positions.length) { list.innerHTML = '<div class="empty">No open positions. The robot buys when a coin on the radar shows "Buy signal" and its buy rule is met.</div>'; return; }
   list.innerHTML = positions.map((pos, i) => {
     const coin = coinBySymbol(pos.symbol);
     const exit = coin?.prediction?.exit;
@@ -637,6 +624,8 @@ function bindOpeners(root) {
 
 // --- radar -----------------------------------------------------------------------
 function renderRadar() {
+  renderMarketList('crypto');
+  if (Date.now() - marketState.crypto.loadedAt > 60_000) loadMarketList('crypto');
   const list = $('radarList');
   if (state.stageFilter === 'movers') { renderMovers(list); return; }
   const q = state.search.trim().toUpperCase();
@@ -653,9 +642,8 @@ function renderRadar() {
     return `<div class="row enter" style="--i:${Math.min(i, 12)}" data-open="${coin.symbol}">
       <div class="coin-name"><span class="coin-dot">${escapeHtml(base(coin.symbol).slice(0, 4))}</span><div><b>${escapeHtml(base(coin.symbol))}</b><small>${escapeHtml(shortProfile(h))}</small></div></div>
       <div class="row-mid">
-        <div style="display:flex;align-items:center;gap:8px"><span class="stage-chip ${stage}">${STAGE_LABEL[stage]}</span>${h?.total ? `<span class="muted small">${h.met}/${h.total}</span>` : ''}</div>
-        ${stage !== 'holding' ? segmentsHtml(h, `radar-${coin.symbol}`) : ''}
-        <div class="muted">${triggerLine(coin, h)}${when}</div>
+        <div class="row-tags">${stageChipHtml(stage)}${when ? `<span class="muted small">${when.replace(' · ', '')}</span>` : ''}</div>
+        ${signalHtml(coinFacts(coin, h), { holdingHtml: triggerLine(coin, h) })}
       </div>
       <div class="row-right"><b data-price="${coin.symbol}">${fmtPrice(livePrice(coin))}</b><span class="change ${change >= 0 ? 'up' : 'down'}">${fmtPct(change)}</span></div>
     </div>`;
@@ -723,8 +711,21 @@ function renderCoin() {
   const coin = coinBySymbol(state.coinSymbol);
   $('coinSymbol').textContent = state.coinSymbol || '-';
   if (!coin) {
-    $('planSentence').textContent = 'This coin has not been scanned yet. It appears after the next engine check.';
+    // Not on the watchlist: show the all-coins scan card if there is one.
+    const row = mk.cryptoRows?.[state.coinSymbol];
     ['planStepper', 'planHighlight', 'planBlockers', 'planChecklist', 'planTrade', 'planTabs'].forEach((id) => { $(id).innerHTML = ''; });
+    $('watchlistStar').classList.toggle('active', (state.settings?.watchlist || []).includes(state.coinSymbol));
+    if (row) {
+      $('coinPrice').textContent = fmtPrice(row.price);
+      $('coinChange').className = `change ${row.changePct >= 0 ? 'up' : 'down'}`;
+      $('coinChange').textContent = `${fmtPct(row.changePct ?? 0)} 24h`;
+      $('coinStage').className = `stage-chip ${row.stage}`;
+      $('coinStage').textContent = STAGE_LABEL[row.stage];
+      $('planSentence').textContent = 'Not on the robot\'s watchlist, so it won\'t be bought. Tap the star to add it.';
+      $('planHighlight').innerHTML = signalHtml(rowFacts(row));
+    } else {
+      $('planSentence').textContent = 'Not on the watchlist yet. Tap the star to add it; it appears after the next engine check.';
+    }
     return;
   }
   const price = livePrice(coin);
@@ -788,7 +789,7 @@ function renderEntryPlan(coin, plan) {
     : plan.stage === 'setting-up' || plan.stage === 'ready'
     ? `<div><div class="muted">${plan.stage === 'ready' ? 'Buys at the candle close if it holds' : 'Buy trigger: close above'}</div><div class="big-number">${fmtPrice(plan.stage === 'ready' ? (plan.plan?.entryPrice ?? plan.trigger.livePrice) : plan.trigger.price)}</div>
        <div class="muted" data-dist="${coin.symbol}" data-trigger="${plan.trigger.price}">${distanceText(plan.trigger.price, livePrice(coin))}</div></div>`
-    : `<div><div class="muted">Next check</div><div class="big-number">${escapeHtml(plan.decisionLabel)}</div><div class="muted">${plan.stage !== 'watching' ? 'Not in play until the trend turns up.' : plan.entry === 'breakout' ? (lh ? `Waiting for live price to ${lh.hours ? `hold above ${fmtPrice(plan.trigger.price)} for ${lh.hours}h` : `trade above ${fmtPrice(plan.trigger.price)}`}.` : `Waiting for a close above ${fmtPrice(plan.trigger.price)}.`) : 'Waiting for a pullback to the EMA20.'}</div></div>`;
+    : `<div><div class="muted">Next check</div><div class="big-number">${escapeHtml(plan.decisionLabel)}</div><div class="muted">${plan.stage !== 'watching' ? 'On hold until the market trend turns up.' : plan.entry === 'breakout' ? (lh ? `Waiting for live price to ${lh.hours ? `hold above ${fmtPrice(plan.trigger.price)} for ${lh.hours}h` : `trade above ${fmtPrice(plan.trigger.price)}`}.` : `Waiting for a close above ${fmtPrice(plan.trigger.price)}.`) : 'Waiting for a pullback to the EMA20.'}</div></div>`;
   $('planHighlight').innerHTML = `
     <svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle class="ring-track" cx="22" cy="22" r="19"/><circle class="ring-fill ${plan.stage === 'ready' ? 'bull' : 'signal'}" data-deadline="${plan.decisionAt}" data-period="${period}" cx="22" cy="22" r="19"/></svg>
     ${highlight}

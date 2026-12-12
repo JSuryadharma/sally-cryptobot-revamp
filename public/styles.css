@@ -213,12 +213,6 @@ b { font-weight: 600; }
 .stage-chip.ready { background: var(--bull-soft); color: var(--bull); animation: ready-pulse 1.8s ease-out infinite; }
 .stage-chip.holding { background: var(--accent); color: var(--on-accent); }
 
-.segments { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
-.seg { height: 6px; border-radius: 3px; background: var(--surface-2); transition: background 0.5s var(--ease); }
-.seg.on { background: var(--bull); }
-.seg.on.signal { background: var(--signal); }
-.seg.na { background: repeating-linear-gradient(90deg, var(--surface-2) 0 3px, var(--surface) 3px 5px); }
-.seg.pop { animation: pop 0.45s var(--ease); }
 
 .firing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
 .fire-card { cursor: pointer; transition: transform 0.2s var(--ease), box-shadow 0.2s; }
@@ -610,3 +604,32 @@ body { letter-spacing: -0.005em; }
 
 /* All IHSG stocks: small "+ Watchlist" button on the stock page */
 .btn.btn-sm { padding: 6px 12px; font-size: 12px; min-height: 0; }
+
+/* Signal card (public/signals.js): same for crypto and stocks. */
+.sig { display: grid; gap: 8px; margin-top: 8px; min-width: 0; }
+.sig-say { font-size: 13.5px; line-height: 1.45; color: var(--text); }
+.sig-say b { font-variant-numeric: tabular-nums; }
+.sig-bar-wrap { display: grid; gap: 4px; }
+.sig-bar { position: relative; height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.sig-bar span { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.6s var(--ease); }
+.sig-bar.near span { background: var(--signal); }
+.sig-bar.go span { background: var(--bull); }
+.sig-bar.muted span { background: var(--muted); opacity: 0.45; }
+.sig-bar-legend { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sig-bar-legend b { color: var(--text); font-weight: 700; text-align: center; }
+.sig-bar-legend span:last-child { text-align: right; }
+.sig-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sig-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.sig-chip::before { font-weight: 800; }
+.sig-chip.ok { background: var(--bull-soft); color: var(--bull); }
+.sig-chip.ok::before { content: '\2713'; }
+.sig-chip.no { background: var(--bear-soft); color: var(--bear); }
+.sig-chip.no::before { content: '\2715'; }
+.sig-chip.na::before { content: '\2022'; }
+.sig-chip.hot { background: var(--signal-soft); color: var(--signal-ink); }
+.sig-chip.hot::before { content: '\25B2'; font-size: 9px; }
+.vol-chip { display: inline-flex; align-items: center; gap: 6px; border: 0; cursor: pointer; font: inherit; font-size: 12.5px; padding: 6px 11px; border-radius: 999px; background: var(--surface-2); color: var(--text); }
+.vol-chip .vol-x { font-weight: 800; color: var(--signal-ink); }
+.vol-chip .change { font-size: 11.5px; }
+.vol-rule { margin: 10px 0 0; }
+.news-group-head .muted.small { margin-left: 8px; }

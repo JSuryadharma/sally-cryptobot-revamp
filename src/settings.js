@@ -35,7 +35,7 @@ function defaultSettings() {
     drawdownHaltPct: DEFAULT_ENGINE_CFG.drawdownHaltPct,
     slippagePct: DEFAULT_ENGINE_CFG.slippagePct,
     minTradeQuoteVolumeUsdt: DEFAULT_ENGINE_CFG.minTradeQuoteVolumeUsdt,
-    telegram: { enabled: true, botToken: '', chatId: '', categories: ['trade', 'ai-review'] },
+    telegram: { enabled: true, botToken: '', chatId: '', categories: ['trade', 'ai-review', 'volume'] },
     // Real-money switches (src/brokers/execution.js). Real orders also need the
     // server env (BROKER_CRYPTO + Binance keys); see docs/LIVE-TRADING.md.
     liveTrading: { cryptoEnabled: false, cryptoEnabledAt: null, idxTickets: false, idxTicketsAt: null },
@@ -148,7 +148,8 @@ export function normalize(input, watchlistFallback) {
       botToken: raw.telegram?.botToken || base.telegram.botToken,
       chatId: raw.telegram?.chatId || base.telegram.chatId,
       categories: Array.isArray(raw.telegram?.categories) && raw.telegram.categories.length
-        ? raw.telegram.categories.filter((c) => typeof c === 'string')
+        // The old default (trade + ai-review) also gets the volume alerts.
+        ? (raw.telegram.categories.join(',') === 'trade,ai-review' ? ['trade', 'ai-review', 'volume'] : raw.telegram.categories.filter((c) => typeof c === 'string'))
         : base.telegram.categories
     },
     liveTrading: {

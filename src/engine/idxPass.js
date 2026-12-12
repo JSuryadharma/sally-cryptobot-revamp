@@ -6,7 +6,8 @@
 import { advance, createEngineState } from './core.js';
 import { bookView } from '../account.js';
 import { loadIdxSeries, idxEngineCfg, idxSessionOpen, IDX_REGIME_SYMBOL, IDX_NAMES } from '../markets/idx.js';
-import { aboveSma, regimeAllows, regimeDaysOf, regimeNote } from './paperBreakout.js';
+import { aboveSma, regimeAllows, regimeDaysOf, regimeInfo } from './paperBreakout.js';
+import { idxVolume } from './volume.js';
 import { buildOrderList } from './orderPlans.js';
 import { positionOdds, breakoutPlans, scannerFor } from './insights.js';
 import { quoteVolume24h } from './setups.js';
@@ -28,7 +29,7 @@ function due(lastRunMs, nowMs) {
 function round(v, d = 2) { return Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null; }
 
 // Per-stock card for the dashboard.
-export function buildIdxView({ symbol, series, live, cfg, positions, plan, scan, regimeOk }) {
+export function buildIdxView({ symbol, series, live, cfg, positions, plan, scan, regimeOk, regime = null }) {
   const daily = series[symbol]?.['1d'];
   if (!daily?.length) return null;
   const last = daily.at(-1);
@@ -46,30 +47,35 @@ export function buildIdxView({ symbol, series, live, cfg, positions, plan, scan,
   const dipRaw = dipProfile ? dipCheck(dipBars, dipBars.length - 1, dipProfile) : null;
   const dip = dipRaw ? { ...dipRaw, rsiMax: dipProfile.rsiMax, smaDays: dipProfile.trendSmaBars } : null;
   const dipReady = Boolean(dip?.ok && liquid);
+  const fmt = (v) => (Number.isFinite(v) ? Math.round(v).toLocaleString('en-US') : '-');
   const dipLine = dip ? (dip.uptrend
-    ? ` Dip buy: 2-day RSI ${dip.rsi}, buys under ${dip.rsiMax}.`
-    : ` Dip buy: off while it is under its ${dip.smaDays}-day average ${dip.sma}.`) : '';
+    ? ` Dip buy: waits for a sharp 2-day drop (RSI under ${dip.rsiMax}; now ${dip.rsi}).`
+    : ` Dip buy: off, the price is below its ${dip.smaDays}-day average (${fmt(dip.sma)}).`) : '';
   let stage = 'watching';
   if (position) stage = 'holding';
   else if (dipReady) stage = 'ready';
   else if (!regimeOk || !liquid) stage = 'blocked';
   else if (plan && plan.distancePct <= 0) stage = 'ready';
   else if (plan && plan.distancePct <= 3) stage = 'setting-up';
+  const marketLine = regime && !regime.ok
+    ? `On hold: IHSG is ${Math.abs(regime.abovePct)}% below its ${regime.days}-day average (${fmt(regime.price)} vs ${fmt(regime.avg)}). The robot only buys breakouts while IHSG is above it.`
+    : 'On hold: IHSG is below its 50-day average. The robot only buys breakouts while IHSG is above it.';
   const why = position ? (position.profile === 'idxDip'
     ? 'Holding a dip buy: the robot sells at the first close above the 5-day average, after 10 days, or at the 10% stop.'
     : 'Holding: the robot sells at the stop, the target or after 30 days.')
-    : dipReady ? `Dip buy: 2-day RSI ${dip.rsi} is under ${dip.rsiMax} and the price is above its ${dip.smaDays}-day average ${dip.sma}. Buys at today's close if it stays like this.`
-    : (!regimeOk ? `Market filter not met (${regimeNote(cfg, 'IHSG')}), so the robot does not buy it.`
-      : !liquid ? `Daily value Rp ${(valueIdr / 1e9).toFixed(1)}B is under the Rp ${(cfg.minTradeQuoteVolumeUsdt / 1e9).toFixed(0)}B floor.`
-        : plan?.distancePct <= 0 ? `Trading above its 55-day high ${plan.level}: buys if it closes there today.`
-          : plan ? `Needs a daily close above ${plan.level} (${plan.distancePct}% away).` : 'Not enough history yet.') + (liquid ? dipLine : '');
+    : dipReady ? `Dip buy signal: a sharp 2-day drop (RSI ${dip.rsi}, under ${dip.rsiMax}) while the price is still above its ${dip.smaDays}-day average. The robot buys at today's close if it stays like this.`
+    : (!regimeOk ? marketLine
+      : !liquid ? `On hold: only Rp ${(valueIdr / 1e9).toFixed(1)}B traded a day; the robot needs at least Rp ${(cfg.minTradeQuoteVolumeUsdt / 1e9).toFixed(0)}B.`
+        : plan?.distancePct <= 0 ? `Above its 55-day high (${fmt(plan.level)}): the robot buys if it closes there today.`
+          : plan ? `Buys when the price closes above ${fmt(plan.level)}, its highest price in 55 days (${plan.distancePct}% above now).` : 'Not enough price history yet.') + (liquid ? dipLine : '');
+  const volume = idxVolume(daily, now);
   return {
     symbol, market: 'idx', name: IDX_NAMES[symbol]?.[0] || symbol,
     price, prevClose, changePct: prevClose ? round((price / prevClose - 1) * 100) : null,
     date: now.date, sessionDate: last.date,
     sparkline: daily.slice(-30).map((c) => c.close),
     atr14: last.atr14, atrPct: last.atrPct, rsi14: last.rsi14,
-    valueIdr: Math.round(valueIdr), liquid, regimeOk, stage, why, plan: plan || null, dip,
+    valueIdr: Math.round(valueIdr), liquid, regimeOk, regime, volume, stage, why, plan: plan || null, dip,
     setups: scan?.labels || [],
     position: position ? { profile: position.profile, quantity: position.quantity, lots: position.quantity / 100, entryPrice: position.entryPrice, stopPrice: position.stopPrice, targetPrice: position.targetPrice, openedAt: position.openedAt } : null
   };
@@ -98,11 +104,12 @@ export async function idxPass({ settings, portfolio, nowMs, stored, loader = loa
   const plans = breakoutPlans({ symbols: Object.keys(stockSeries), series, live, cfg, profileKey: 'idxBreakout' });
   const scan = scannerFor(stockSeries, { minValue: 5_000_000_000, minPrice: 50 });
   const scanBySymbol = Object.fromEntries(scan.map((s) => [s.symbol, s]));
+  const ihsgInfo = regimeInfo(regime, smaDays, 'IHSG');
   const stocks = {};
   for (const symbol of new Set([...idx.watchlist, ...held])) {
     const daily = series[symbol]?.['1d'];
     const stockOk = Boolean(daily?.length) && regimeAllows(cfg, regime, daily, daily.at(-1).time);
-    const v = buildIdxView({ symbol, series, live, cfg, positions: view.positions, plan: plans[symbol], scan: scanBySymbol[symbol], regimeOk: stockOk });
+    const v = buildIdxView({ symbol, series, live, cfg, positions: view.positions, plan: plans[symbol], scan: scanBySymbol[symbol], regimeOk: stockOk, regime: ihsgInfo });
     if (v) stocks[symbol] = v;
   }
   let ihsg = null;

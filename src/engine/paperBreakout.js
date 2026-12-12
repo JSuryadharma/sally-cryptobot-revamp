@@ -204,3 +204,19 @@ export function paperResults(journal, series, { costPct }) {
 export function paperCostPct(cfg) {
   return round2(cfg.roundTripCostPct + 2 * cfg.slippagePct);
 }
+
+// The market filter in numbers, for plain-language cards: the index (BTC or
+// IHSG), its latest close, its N-day average and whether buying is allowed.
+export function regimeInfo(daily, days, name) {
+  if (!daily?.length || daily.length < days) return null;
+  let sum = 0;
+  for (let k = daily.length - days; k < daily.length; k += 1) sum += daily[k].close;
+  const avg = sum / days;
+  const price = daily.at(-1).close;
+  return {
+    name, days, ok: price > avg,
+    price: Math.round(price * 1e6) / 1e6,
+    avg: Math.round(avg * 1e6) / 1e6,
+    abovePct: Math.round((price / avg - 1) * 10_000) / 100
+  };
+}

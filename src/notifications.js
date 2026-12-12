@@ -12,7 +12,7 @@ const defaultTelegramStatus = {
   lastError: '', totalSent: 0, totalFailed: 0
 };
 
-const TELEGRAM_DEFAULT_CATEGORIES = ['trade', 'ai-review'];
+const TELEGRAM_DEFAULT_CATEGORIES = ['trade', 'ai-review', 'volume'];
 
 export class NotificationCenter {
   constructor() {

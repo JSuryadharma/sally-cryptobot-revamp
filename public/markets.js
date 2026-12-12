@@ -17,11 +17,9 @@ const mk = {
   stockCandles: [],
   stockHighlight: null,
   market: null,
-  marketView: 'recommended',
-  marketSearch: '',
-  marketLimit: 40,
-  marketLoadedAt: 0,
-  marketRows: {}
+  marketRows: {},
+  cryptoRows: {},
+  highVolume: null
 };
 
 const MK_STAGE_ORDER = { ready: 0, 'setting-up': 1, holding: 2, watching: 3, blocked: 4 };
@@ -34,7 +32,8 @@ const symLabel = (market, symbol) => (market === 'crypto' ? base(symbol) : symbo
 
 async function loadMarkets() {
   // News per market, so a busy crypto day can't push the IHSG headlines out of the list.
-  const [account, idx, newsIdx, newsCrypto, insights] = await Promise.allSettled([api('/api/account'), api('/api/idx'), api('/api/news?market=idx&limit=60'), api('/api/news?market=crypto&limit=60'), api('/api/insights')]);
+  const [account, idx, newsIdx, newsCrypto, insights, volume] = await Promise.allSettled([api('/api/account'), api('/api/idx'), api('/api/news?market=idx&limit=60'), api('/api/news?market=crypto&limit=60'), api('/api/insights'), api('/api/volume')]);
+  if (volume.status === 'fulfilled') mk.highVolume = volume.value;
   if (account.status === 'fulfilled') mk.account = account.value;
   if (idx.status === 'fulfilled') mk.idx = idx.value;
   const newsParts = [newsIdx, newsCrypto].filter((r) => r.status === 'fulfilled').map((r) => r.value);
@@ -161,6 +160,8 @@ function renderHome() {
   }).join('');
   bindTickerChips($('homeNews'));
 
+  if ($('homeVolume')) { $('homeVolume').innerHTML = highVolumeHtml(); bindTickerChips($('homeVolume')); }
+
   const scans = [...(mk.insights?.scanner || []).map((x) => ({ ...x, market: 'crypto' })), ...(mk.idx?.scanner || []).map((x) => ({ ...x, market: 'idx' }))];
   $('homeScanner').innerHTML = scans.length ? scans.slice(0, 16).map((x) => `<button class="scan-chip ${x.market}" data-ticker="${x.market}:${x.symbol}"><b>${escapeHtml(symLabel(x.market, x.symbol))}</b>${escapeHtml(x.labels.join(', '))}</button>`).join('')
     : '<div class="muted small">No scanner setups on the last daily close.</div>';
@@ -223,15 +224,12 @@ function renderIdx() {
   $('idxList').innerHTML = !d.stocks?.length ? '<div class="empty">No stocks loaded yet. They appear after the first IDX check.</div>'
     : !stocks.length ? '<div class="empty">No stocks match this filter.</div>'
       : stocks.map((x, i) => {
-        const dist = x.plan?.distancePct;
-        const meter = dist == null ? 0 : Math.max(0, Math.min(100, 100 - dist * 10));
         const nc = newsCount[x.symbol];
         return `<div class="row stock-row enter" style="--i:${Math.min(i, 12)}" data-stock="${x.symbol}">
           <div class="coin-name"><span class="coin-dot idx">${x.symbol}</span><div><b>${x.symbol}</b><small>${escapeHtml(x.name)}</small></div></div>
           <div class="row-mid">
-            <div class="row-tags"><span class="stage-chip ${x.stage}">${STAGE_LABEL[x.stage]}</span>${x.setups.map((l) => `<span class="pill">${escapeHtml(l)}</span>`).join('')}${nc ? `<span class="pill pill-soft">${nc.count} news</span>` : ''}</div>
-            ${x.stage !== 'holding' && dist != null ? `<div class="meter" title="${dist}% from the 55-day high"><span style="width:${meter}%"></span></div>` : ''}
-            <div class="muted">${escapeHtml(x.why)}</div>
+            <div class="row-tags">${stageChipHtml(x.stage)}${x.setups.map((l) => `<span class="pill">${escapeHtml(l)}</span>`).join('')}${nc ? `<span class="pill pill-soft">${nc.count} news</span>` : ''}</div>
+            ${signalHtml(rowFacts(x))}
           </div>
           <div class="row-right"><b>${fmtRp(x.price)}</b><span class="change ${x.changePct >= 0 ? 'up' : 'down'}">${fmtPct(x.changePct ?? 0)}</span>${sparkSvg(x.sparkline, { w: 72, h: 22 })}</div>
         </div>`;
@@ -243,56 +241,120 @@ function renderIdx() {
     : '<div class="muted small">No setups on the last daily close.</div>';
   bindTickerChips($('idxScanner'));
   renderIdxMarket();
-  if (Date.now() - mk.marketLoadedAt > 60_000) loadIdxMarket();
+  if (Date.now() - marketState.idx.loadedAt > 60_000) loadIdxMarket();
   $('idxErrors').textContent = d.errors?.length ? `Couldn't load: ${d.errors.map((e) => e.symbol).join(', ')}.` : '';
 }
 
-// --- all IHSG stocks (market-wide scan, src/engine/idxMarketScan.js) ------------------
-let marketReq = 0;
-async function loadIdxMarket() {
-  const id = ++marketReq;
-  mk.marketLoadedAt = Date.now();
-  const params = new URLSearchParams({ view: mk.marketView, q: mk.marketSearch.trim(), limit: String(mk.marketLimit) });
+// --- all IHSG stocks / all Binance coins (market-wide scans) ---------------------------
+// src/engine/idxMarketScan.js and src/engine/cryptoMarketScan.js. Same list,
+// filters and cards for both; only the ids, the API and the wording differ.
+const MARKET_UI = {
+  idx: { list: 'idxMarketList', status: 'idxMarketStatus', filter: 'idxMarketFilter', search: 'idxMarketSearch', more: 'idxMarketMore', api: '/api/idx/market', view: 'idx', noun: 'stocks', what: 'IDX stocks', first: 'about 20 minutes' },
+  crypto: { list: 'cryptoMarketList', status: 'cryptoMarketStatus', filter: 'cryptoMarketFilter', search: 'cryptoMarketSearch', more: 'cryptoMarketMore', api: '/api/crypto/market', view: 'radar', noun: 'coins', what: 'Binance USDT coins', first: 'about 10 minutes' }
+};
+const marketState = {
+  idx: { view: 'recommended', search: '', limit: 40, data: null, loadedAt: 0, req: 0 },
+  crypto: { view: 'recommended', search: '', limit: 40, data: null, loadedAt: 0, req: 0 }
+};
+
+async function loadMarketList(kind) {
+  const ms = marketState[kind];
+  const ui = MARKET_UI[kind];
+  const id = ++ms.req;
+  ms.loadedAt = Date.now();
+  const params = new URLSearchParams({ view: ms.view, q: ms.search.trim(), limit: String(ms.limit) });
   try {
-    const res = await api(`/api/idx/market?${params}`);
-    if (id !== marketReq) return;
-    mk.market = res;
-    for (const r of res.rows) mk.marketRows[r.symbol] = r;
+    const res = await api(`${ui.api}?${params}`);
+    if (id !== ms.req) return;
+    ms.data = res;
+    if (kind === 'idx') { mk.market = res; for (const r of res.rows) mk.marketRows[r.symbol] = r; } else { for (const r of res.rows) mk.cryptoRows[r.symbol] = r; }
   } catch (e) {
-    if (id === marketReq) mk.market = { error: e.message, rows: [] };
+    if (id === ms.req) ms.data = { error: e.message, rows: [] };
   }
-  if (state.view === 'idx') renderIdxMarket();
+  if (state.view === ui.view) renderMarketList(kind);
+}
+function loadIdxMarket() { return loadMarketList('idx'); }
+function renderIdxMarket() { renderMarketList('idx'); }
+
+function marketRowHtml(x, i) {
+  const crypto = x.market === 'crypto';
+  const label = crypto ? base(x.symbol) : x.symbol;
+  const fmtVal = crypto ? fmtPrice : fmtRp;
+  const add = crypto && !x.onWatchlist ? `<button class="link-btn" data-addcoin="${x.symbol}">+ Watchlist</button>` : '';
+  return `<div class="row stock-row enter" style="--i:${Math.min(i, 12)}" ${crypto ? `data-open="${x.symbol}"` : `data-stock="${x.symbol}"`}>
+    <div class="coin-name"><span class="coin-dot ${crypto ? '' : 'idx'}">${escapeHtml(label.slice(0, 4))}</span><div><b>${escapeHtml(label)}</b><small>${escapeHtml(crypto ? `${sigMoney('crypto', x.valueUsd || 0)} traded in 24h` : (x.name || ''))}</small></div></div>
+    <div class="row-mid">
+      <div class="row-tags">${stageChipHtml(x.stage)}${x.setups.map((l) => `<span class="pill">${escapeHtml(l)}</span>`).join('')}${x.onWatchlist ? '<span class="pill good">On watchlist</span>' : ''}</div>
+      ${signalHtml(rowFacts(x))}
+    </div>
+    <div class="row-right"><b>${fmtVal(x.price)}</b><span class="change ${x.changePct >= 0 ? 'up' : 'down'}">${fmtPct(x.changePct ?? 0)}</span>${sparkSvg(x.sparkline, { w: 72, h: 22 })}${add}</div>
+  </div>`;
 }
 
-function renderIdxMarket() {
-  const m = mk.market;
-  if (!m) { $('idxMarketList').innerHTML = '<div class="empty">Loading all stocks...</div>'; return; }
-  if (m.error) { $('idxMarketList').innerHTML = `<div class="empty">${escapeHtml(m.error)}</div>`; return; }
+function renderMarketList(kind) {
+  const ui = MARKET_UI[kind];
+  const m = marketState[kind].data;
+  const list = $(ui.list);
+  if (!list) return;
+  if (!m) { list.innerHTML = `<div class="empty">Loading all ${ui.noun}...</div>`; return; }
+  if (m.error) { list.innerHTML = `<div class="empty">${escapeHtml(m.error)}</div>`; return; }
   const when = m.finishedAt || m.startedAt;
-  $('idxMarketStatus').textContent = m.running
-    ? `Scanning ${m.done}/${m.total} stocks...`
-    : `${m.scannedCount} of ${m.universeCount} stocks${when ? ` · updated ${fmtAgo(Date.now() - Date.parse(when))}` : ''}`;
-  document.querySelectorAll('#idxMarketFilter .chip').forEach((c) => {
+  $(ui.status).textContent = m.running
+    ? `Scanning ${m.done}/${m.total} ${ui.noun}...`
+    : `${m.scannedCount} of ${m.universeCount} ${ui.noun}${when ? ` · updated ${fmtAgo(Date.now() - Date.parse(when))}` : ''}`;
+  document.querySelectorAll(`#${ui.filter} .chip`).forEach((c) => {
     const n = m.counts?.[c.dataset.view];
     c.textContent = `${c.textContent.replace(/ \(\d+\)$/, '')}${n != null ? ` (${n})` : ''}`;
   });
   const rows = m.rows || [];
-  $('idxMarketList').innerHTML = !m.scannedCount
-    ? `<div class="empty">The first scan of all ${m.universeCount || ''} IDX stocks starts with the next robot check and takes about 20 minutes.</div>`
-    : !rows.length ? '<div class="empty">No stocks match.</div>'
-      : rows.map((x, i) => {
-        const dist = x.plan?.distancePct;
-        return `<div class="row stock-row enter" style="--i:${Math.min(i, 12)}" data-stock="${x.symbol}">
-          <div class="coin-name"><span class="coin-dot idx">${x.symbol}</span><div><b>${x.symbol}</b><small>${escapeHtml(x.name || '')}</small></div></div>
-          <div class="row-mid">
-            <div class="row-tags"><span class="stage-chip ${x.stage}">${STAGE_LABEL[x.stage]}</span>${x.dip?.ok && x.liquid ? '<span class="pill good">Dip buy</span>' : ''}${x.setups.map((l) => `<span class="pill">${escapeHtml(l)}</span>`).join('')}${x.onWatchlist ? '<span class="pill good">On watchlist</span>' : ''}</div>
-            <div class="muted">${dist != null ? `${dist}% to the 55-day high · ` : ''}Rp ${(x.valueIdr / 1e9).toFixed(1)}B a day${x.rsi14 != null ? ` · RSI ${Math.round(x.rsi14)}` : ''}</div>
-          </div>
-          <div class="row-right"><b>${fmtRp(x.price)}</b><span class="change ${x.changePct >= 0 ? 'up' : 'down'}">${fmtPct(x.changePct ?? 0)}</span>${sparkSvg(x.sparkline, { w: 72, h: 22 })}</div>
-        </div>`;
-      }).join('');
-  $('idxMarketList').querySelectorAll('[data-stock]').forEach((el) => el.addEventListener('click', () => openStock(el.dataset.stock)));
-  $('idxMarketMore').classList.toggle('hidden', !(m.matched > rows.length));
+  list.innerHTML = !m.scannedCount
+    ? `<div class="empty">The first scan of all ${m.universeCount || ''} ${ui.what} starts with the next robot check and takes ${ui.first}.</div>`
+    : !rows.length ? `<div class="empty">${marketState[kind].view === 'volume' ? `No ${ui.noun} at 2x their usual volume right now.` : `No ${ui.noun} match.`}</div>`
+      : rows.map(marketRowHtml).join('');
+  list.querySelectorAll('[data-stock]').forEach((el) => el.addEventListener('click', () => openStock(el.dataset.stock)));
+  list.querySelectorAll('[data-open]').forEach((el) => el.addEventListener('click', () => openCoin(el.dataset.open)));
+  list.querySelectorAll('[data-addcoin]').forEach((btn) => btn.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    btn.disabled = true;
+    try {
+      await saveSettings({ watchlist: [...(state.settings?.watchlist || []), btn.dataset.addcoin] });
+      btn.replaceWith(Object.assign(document.createElement('span'), { className: 'muted small', textContent: 'Added' }));
+    } catch (e) { btn.disabled = false; toast('Could not add coin', e.message); }
+  }));
+  $(ui.more).classList.toggle('hidden', !(m.matched > rows.length));
+}
+
+function bindMarketControls(kind) {
+  const ui = MARKET_UI[kind];
+  const ms = marketState[kind];
+  if (!$(ui.list)) return;
+  document.querySelectorAll(`#${ui.filter} .chip`).forEach((chip) => chip.addEventListener('click', () => {
+    ms.view = chip.dataset.view;
+    ms.limit = 40;
+    document.querySelectorAll(`#${ui.filter} .chip`).forEach((c) => c.classList.toggle('active', c === chip));
+    loadMarketList(kind);
+  }));
+  let timer = null;
+  $(ui.search).addEventListener('input', (e) => {
+    ms.search = e.target.value;
+    clearTimeout(timer);
+    timer = setTimeout(() => loadMarketList(kind), 250);
+  });
+  $(ui.more).addEventListener('click', () => { ms.limit += 60; loadMarketList(kind); });
+}
+
+// --- high volume, last 24h (src/engine/volume.js) -------------------------------------
+function highVolumeHtml(limit = 8) {
+  const v = mk.highVolume;
+  if (!v) return '<div class="muted small">Loading...</div>';
+  const group = (market, items) => {
+    const label = market === 'idx' ? 'Saham IHSG' : 'Crypto';
+    const chips = items.slice(0, limit).map((x) => `<button class="vol-chip ${market}" data-ticker="${market}:${x.symbol}"><b>${escapeHtml(market === 'crypto' ? base(x.symbol) : x.symbol)}</b><span class="vol-x">${x.ratio}x</span><span class="change ${x.changePct >= 0 ? 'up' : 'down'}">${fmtPct(x.changePct ?? 0, 1)}</span></button>`).join('');
+    return `<div class="news-group-head"><span class="market-badge ${market} tiny">${label}</span><span class="muted small">${items.length} ${market === 'idx' ? 'stocks' : 'coins'}</span></div>
+      <div class="chip-cloud">${chips || `<span class="muted small">None right now.</span>`}</div>`;
+  };
+  return `${group('crypto', v.crypto || [])}${group('idx', v.idx || [])}
+    <p class="muted small vol-rule">Rule: traded at least ${v.threshold}x its ${v.avgDays}-day average in the last 24h (stocks: today's session). High volume shows big interest, not direction: check whether the price is up or down.</p>`;
 }
 
 async function addIdxToWatchlist(symbol) {
@@ -344,16 +406,17 @@ function renderStock() {
   $('stockChange').textContent = fmtPct(x.changePct ?? 0);
   $('stockStage').className = `stage-chip ${x.stage}`;
   $('stockStage').textContent = STAGE_LABEL[x.stage];
+  $('stockStage').title = SIG_STAGE_HELP[x.stage] || '';
   const p = x.plan;
   const held = (mk.account?.markets?.idx?.positions || []).find((q) => q.symbol === x.symbol);
   const odds = held ? oddsFor('idx', x.symbol) : p?.odds;
   $('stockPlan').innerHTML = `
     ${onWatchlist ? '' : '<p class="muted small">Not on the robot\'s IDX watchlist: this is a recommendation only, the robot won\'t buy it until you add it.</p>'}
-    <p class="plan-sentence">${escapeHtml(x.why)}</p>
+    ${signalHtml(rowFacts(x))}
     <div class="kv-grid">
       ${held ? `<div class="kv"><span>Entry</span><b>${fmtRp(held.entryPrice)}</b></div><div class="kv"><span>Stop</span><b class="down">${fmtRp(held.stopPrice)}</b></div>${held.profile === 'idxDip' ? '<div class="kv"><span>Sells at</span><b class="up">Close above 5-day avg</b></div>' : `<div class="kv"><span>Target</span><b class="up">${fmtRp(held.entryPrice + 2 * (held.entryPrice - held.initialStop))}</b></div>`}<div class="kv"><span>Size</span><b>${held.quantity / 100} lot</b></div>`
         : p ? `<div class="kv"><span>Buy above</span><b>${fmtRp(p.level)}</b></div><div class="kv"><span>Planned stop</span><b class="down">${fmtRp(p.stop)}</b></div><div class="kv"><span>Target (+2R)</span><b class="up">${fmtRp(p.target)}</b></div><div class="kv"><span>Distance</span><b>${p.distancePct}%</b></div>` : ''}
-      <div class="kv"><span>RSI14</span><b>${x.rsi14 != null ? Math.round(x.rsi14) : '-'}</b></div><div class="kv"><span>ATR</span><b>${x.atrPct != null ? x.atrPct.toFixed(1) : '-'}%</b></div><div class="kv"><span>Daily value</span><b>Rp ${(x.valueIdr / 1e9).toFixed(1)}B</b></div><div class="kv"><span>IHSG filter</span><b class="${x.regimeOk ? 'up' : 'down'}">${x.regimeOk ? 'OK' : 'Blocked'}</b></div>
+      <div class="kv"><span>RSI14</span><b>${x.rsi14 != null ? Math.round(x.rsi14) : '-'}</b></div><div class="kv"><span>ATR</span><b>${x.atrPct != null ? x.atrPct.toFixed(1) : '-'}%</b></div><div class="kv"><span>Daily value</span><b>Rp ${(x.valueIdr / 1e9).toFixed(1)}B</b></div><div class="kv"><span>IHSG trend</span><b class="${x.regimeOk ? 'up' : 'down'}">${x.regimeOk ? 'Up: buying allowed' : 'Down: no breakout buys'}</b></div>${x.volume ? `<div class="kv"><span>Volume vs 20-day avg</span><b class="${x.volume.high ? 'up' : ''}">${x.volume.ratio}x</b></div>` : ''}
       ${!held && x.dip ? `<div class="kv"><span>Dip buy (2-day RSI)</span><b class="${x.dip.ok ? 'up' : ''}">${x.dip.rsi}</b> <span>buys under ${x.dip.rsiMax}</span></div><div class="kv"><span>${x.dip.smaDays}-day average</span><b class="${x.dip.uptrend ? 'up' : 'down'}">${fmtRp(x.dip.sma)}</b> <span>${x.dip.uptrend ? 'price above: dip buy on' : 'price below: dip buy off'}</span></div>` : ''}
     </div>
     ${odds ? `<div class="field-label">${held ? 'Odds from here (time machine)' : 'If it breaks out (time machine)'}</div>${oddsHtml(odds)}` : ''}
@@ -564,19 +627,9 @@ function initMarkets() {
   }));
   $('stockBack').addEventListener('click', () => showView('idx'));
   $('stockWatchBtn')?.addEventListener('click', () => addIdxToWatchlist(mk.stockSymbol));
-  document.querySelectorAll('#idxMarketFilter .chip').forEach((chip) => chip.addEventListener('click', () => {
-    mk.marketView = chip.dataset.view;
-    mk.marketLimit = 40;
-    document.querySelectorAll('#idxMarketFilter .chip').forEach((c) => c.classList.toggle('active', c === chip));
-    loadIdxMarket();
-  }));
-  let marketSearchTimer = null;
-  $('idxMarketSearch').addEventListener('input', (e) => {
-    mk.marketSearch = e.target.value;
-    clearTimeout(marketSearchTimer);
-    marketSearchTimer = setTimeout(loadIdxMarket, 250);
-  });
-  $('idxMarketMore').addEventListener('click', () => { mk.marketLimit += 60; loadIdxMarket(); });
+  bindMarketControls('idx');
+  bindMarketControls('crypto');
+
   $('stockBuyBtn').addEventListener('click', () => stockTrade('BUY'));
   $('stockSellBtn').addEventListener('click', () => stockTrade('SELL'));
   $('stockChart').addEventListener('click', (event) => {

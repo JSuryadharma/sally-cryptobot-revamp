@@ -12,7 +12,7 @@ import { readJson } from './storage.js';
 import { runAndStoreBacktest, VERDICT_KEY } from './backtestRunner.js';
 import { readCoinsCache } from './coinsCache.js';
 import { checkConnection } from './pgClient.js';
-import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperBreakout, readPaperGap, runTick, runTickIfDue, runManualTrade, readAutopilot, runIdxManualTrade, readIdx, readCryptoInsights } from './engine/tick.js';
+import { handleTickRequest, readEngineStatus, readPredictionAccuracy, readPaperBreakout, readPaperGap, runTick, runTickIfDue, runManualTrade, readAutopilot, runIdxManualTrade, readIdx, readCryptoInsights, readHighVolume } from './engine/tick.js';
 import { accountSnapshot } from './account.js';
 import { fetchIdxDaily, normalizeIdxSymbol, idxSessionOpen, lastIdxCloseMs } from './markets/idx.js';
 import { enrichCandles } from './indicators.js';
@@ -22,6 +22,7 @@ import { loadChartCandles } from './engine/candles.js';
 import { resetData } from './engine/reset.js';
 import { brokerStatus, testBroker } from './brokers/execution.js';
 import { readIdxMarket, queryMarket, marketStatus } from './engine/idxMarketScan.js';
+import { readCryptoMarket, cryptoMarketStatus } from './engine/cryptoMarketScan.js';
 
 const notifications = new NotificationCenter();
 const CHART_TFS = ['15m', '1h', '4h', '1d'];
@@ -250,6 +251,18 @@ async function route(req, res) {
     } catch (error) {
       return sendJson(res, 502, { error: error.message });
     }
+  }
+
+  // Every Binance USDT coin (market-wide scan): same views as /api/idx/market, plus volume.
+  if (pathname === '/api/crypto/market' && method === 'GET') {
+    const [market, settings] = await Promise.all([readCryptoMarket(), readSettings()]);
+    const view = url.searchParams.get('view') || 'recommended';
+    const result = queryMarket(market, { view, q: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') || 60, watchlist: settings.watchlist || [] });
+    return sendJson(res, 200, { ...cryptoMarketStatus(market), view, ...result });
+  }
+
+  if (pathname === '/api/volume' && method === 'GET') {
+    return sendJson(res, 200, await readHighVolume());
   }
 
   if (pathname === '/api/insights' && method === 'GET') {

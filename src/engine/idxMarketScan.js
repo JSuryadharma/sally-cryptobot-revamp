@@ -17,7 +17,7 @@ import { IDX_UNIVERSE_SYMBOLS, IDX_UNIVERSE_NAMES } from '../markets/idxUniverse
 import { buildIdxView } from './idxPass.js';
 import { breakoutPlans } from './insights.js';
 import { runScanner } from '../tools/scanner.js';
-import { regimeAllows } from './paperBreakout.js';
+import { regimeAllows, regimeDaysOf, regimeInfo } from './paperBreakout.js';
 
 export const IDX_MARKET_KEY = 'idx-market-scan.json';
 const LEASE = 'idx-market-scan';
@@ -80,12 +80,13 @@ export async function scanBatch(symbols, { settings, nowMs, loader = loadIdxSeri
   const stockSeries = Object.fromEntries(Object.entries(series).filter(([s]) => s !== IDX_REGIME_SYMBOL));
   const plans = breakoutPlans({ symbols: Object.keys(stockSeries), series, live, cfg, profileKey: 'idxBreakout' });
   const scan = Object.fromEntries(runScanner(stockSeries, { minValue: SCANNER_MIN_VALUE, minPrice: 50 }).map((s) => [s.symbol, s]));
+  const ihsgInfo = regimeInfo(regime, regimeDaysOf(cfg), 'IHSG');
   const rows = {};
   for (const symbol of Object.keys(stockSeries)) {
     const daily = series[symbol]['1d'];
     if (!daily?.length) continue;
     const regimeOk = regimeAllows(cfg, regime, daily, daily.at(-1).time);
-    const v = buildIdxView({ symbol, series, live, cfg, positions: {}, plan: plans[symbol], scan: scan[symbol], regimeOk });
+    const v = buildIdxView({ symbol, series, live, cfg, positions: {}, plan: plans[symbol], scan: scan[symbol], regimeOk, regime: ihsgInfo });
     if (!v) continue;
     rows[symbol] = {
       ...v, name: names[symbol] || v.name, sparkline: v.sparkline.slice(-20),
@@ -134,9 +135,21 @@ export async function idxMarketScanStep({ settings, nowMs = Date.now(), loader, 
   state.queue = state.queue.slice(batch.length);
   state.done = state.total - state.queue.length;
   state.lastStepMs = nowMs;
-  if (!state.queue.length) state.finishedAt = new Date(nowMs).toISOString();
+  // Volume alert when a sweep finishes: stocks newly at >= 2x their 20-day
+  // average value (volume.js), each at most once a day.
+  let alerts = [];
+  if (!state.queue.length) {
+    state.finishedAt = new Date(nowMs).toISOString();
+    state.alerted = state.alerted || {};
+    for (const h of highVolumeList(state.rows)) {
+      if (nowMs - (state.alerted[h.symbol] || 0) < 20 * 3_600_000) continue;
+      state.alerted[h.symbol] = nowMs;
+      alerts.push(h);
+    }
+    for (const [s, at] of Object.entries(state.alerted)) if (nowMs - at > 3 * 86_400_000) delete state.alerted[s];
+  }
   await write(IDX_MARKET_KEY, state);
-  return { slot: state.slot, scanned: Object.keys(rows).length, failed: batch.length - Object.keys(rows).length, done: state.done, total: state.total };
+  return { slot: state.slot, scanned: Object.keys(rows).length, failed: batch.length - Object.keys(rows).length, done: state.done, total: state.total, alerts };
 }
 
 // Runs a step under its own lease, so it never blocks the trading tick.
@@ -157,7 +170,7 @@ function isRecommended(r) {
 }
 
 // Recommended first (ready, then near a breakout, then scanner setups), each by traded value.
-function rank(a, b) {
+export function rankRows(a, b) {
   return (STAGE_ORDER[a.stage] - STAGE_ORDER[b.stage])
     || (b.setups.length > 0) - (a.setups.length > 0)
     || ((a.plan?.distancePct ?? 99) - (b.plan?.distancePct ?? 99))
@@ -171,6 +184,7 @@ export const MARKET_VIEWS = {
   dip: (r) => r.liquid && Boolean(r.dip?.ok),
   setups: (r) => r.setups.length > 0,
   liquid: (r) => r.liquid,
+  volume: (r) => Boolean(r.volume?.high),
   all: () => true
 };
 
@@ -197,9 +211,18 @@ export function queryMarket(state, { view = 'recommended', q = '', limit = 60, w
   let rows = Object.values(state?.rows || {}).map((r) => ({ ...r, onWatchlist: wl.has(r.symbol) }));
   if (needle) rows = rows.filter((r) => r.symbol.includes(needle) || (r.name || '').toUpperCase().includes(needle));
   else rows = rows.filter(filter);
-  rows.sort(rank);
+  rows.sort(view === 'volume' && !needle ? (a, b) => (b.volume?.ratio ?? 0) - (a.volume?.ratio ?? 0) : rankRows);
   const counts = Object.fromEntries(Object.entries(MARKET_VIEWS).map(([k, f]) => [k, Object.values(state?.rows || {}).filter(f).length]));
   return { matched: rows.length, counts, rows: rows.slice(0, Math.max(1, Math.min(Number(limit) || 60, 1000))) };
+}
+
+// Stocks at >= 2x their 20-day average traded value (volume.js), biggest ratio first.
+export function highVolumeList(rows, limit = 50) {
+  return Object.values(rows || {})
+    .filter((r) => r.volume?.high)
+    .sort((a, b) => b.volume.ratio - a.volume.ratio)
+    .slice(0, limit)
+    .map((r) => ({ symbol: r.symbol, market: 'idx', name: r.name, ratio: r.volume.ratio, last24h: r.volume.last24h, avg20: r.volume.avg20, changePct: r.changePct, price: r.price }));
 }
 
 // Scanner chips for the dashboard: the market-wide hits, biggest traded value first.

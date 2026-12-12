@@ -70,6 +70,8 @@
         <div id="homePositions" class="stack"></div>
         <div class="section-head"><h2>News on your tickers</h2><button class="link-btn" data-goto="news">All news</button></div>
         <div id="homeNews" class="card news-card"></div>
+        <div class="section-head"><h2>High volume · last 24h</h2><span class="muted small">2x or more of the usual</span></div>
+        <div id="homeVolume" class="card news-card"></div>
         <div class="section-head"><h2>Scanner · last daily close</h2></div>
         <div id="homeScanner" class="chip-cloud"></div>
       </section>
@@ -166,14 +168,34 @@
         </div>
         <div class="chips" id="stageFilter" role="group" aria-label="Filter by stage">
           <button class="chip active" data-stage="all">All</button>
-          <button class="chip" data-stage="ready">Ready</button>
-          <button class="chip" data-stage="setting-up">Setting up</button>
-          <button class="chip" data-stage="watching">Watching</button>
-          <button class="chip" data-stage="blocked">Not in play</button>
+          <button class="chip" data-stage="ready">Buy signal</button>
+          <button class="chip" data-stage="setting-up">Almost there</button>
+          <button class="chip" data-stage="watching">Waiting</button>
+          <button class="chip" data-stage="blocked">On hold</button>
           <button class="chip" data-stage="holding">Holding</button>
           <button class="chip" data-stage="movers">Top movers</button>
         </div>
         <div id="radarList" class="stack"></div>
+        <div class="section-head"><h2>All Binance coins</h2><span class="muted small" id="cryptoMarketStatus">Every USDT coin, scanned twice a day</span></div>
+        <div class="toolbar">
+          <div class="search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="cryptoMarketSearch" placeholder="Search all coins" aria-label="Search all Binance coins" />
+          </div>
+        </div>
+        <div class="chips" id="cryptoMarketFilter" role="group" aria-label="Filter all coins">
+          <button class="chip active" data-view="recommended">Recommended</button>
+          <button class="chip" data-view="volume">High volume 24h</button>
+          <button class="chip" data-view="ready">Buy signal</button>
+          <button class="chip" data-view="setting-up">Almost there</button>
+          <button class="chip" data-view="dip">Dip buy</button>
+          <button class="chip" data-view="setups">Scanner setups</button>
+          <button class="chip" data-view="liquid">Liquid (&ge; $20M)</button>
+          <button class="chip" data-view="all">All</button>
+        </div>
+        <div id="cryptoMarketList" class="stack"></div>
+        <button id="cryptoMarketMore" class="btn btn-secondary full hidden">Show more</button>
+        <p class="muted small footnote">Prices and volume: Binance, refreshed every 5 minutes; signals from daily candles, refreshed at 07:10 and 19:10 WIB. Recommendations cover every Binance USDT coin; the robot only buys coins on its watchlist (tap a coin, then the star).</p>
       </section>
 
       <!-- COIN DETAIL -->
@@ -251,11 +273,11 @@
         </div>
         <div class="chips" id="idxFilter" role="group" aria-label="Filter by stage">
           <button class="chip active" data-stage="all">All</button>
-          <button class="chip" data-stage="ready">Ready</button>
-          <button class="chip" data-stage="setting-up">Setting up</button>
+          <button class="chip" data-stage="ready">Buy signal</button>
+          <button class="chip" data-stage="setting-up">Almost there</button>
           <button class="chip" data-stage="holding">Holding</button>
-          <button class="chip" data-stage="watching">Watching</button>
-          <button class="chip" data-stage="blocked">Not in play</button>
+          <button class="chip" data-stage="watching">Waiting</button>
+          <button class="chip" data-stage="blocked">On hold</button>
         </div>
         <div id="idxList" class="stack"></div>
         <div class="section-head"><h2>Scanner</h2><span class="muted small" id="idxScannerScope">Daily setups, value &ge; Rp 5B</span></div>
@@ -269,8 +291,9 @@
         </div>
         <div class="chips" id="idxMarketFilter" role="group" aria-label="Filter all stocks">
           <button class="chip active" data-view="recommended">Recommended</button>
-          <button class="chip" data-view="ready">Ready</button>
-          <button class="chip" data-view="setting-up">Near breakout</button>
+          <button class="chip" data-view="volume">High volume 24h</button>
+          <button class="chip" data-view="ready">Buy signal</button>
+          <button class="chip" data-view="setting-up">Almost there</button>
           <button class="chip" data-view="dip">Dip buy</button>
           <button class="chip" data-view="setups">Scanner setups</button>
           <button class="chip" data-view="liquid">Liquid (&ge; Rp 10B)</button>
@@ -437,6 +460,7 @@
   </div>
   <div class="toast-host" id="toastHost" aria-live="polite"></div>
 </div>
+<script src="/signals.js"></script>
 <script src="/markets.js"></script>
 <script src="/app.js"></script>
 </body>

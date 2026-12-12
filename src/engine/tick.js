@@ -586,6 +586,8 @@ export async function readHighVolume() {
     threshold: HIGH_VOLUME_X, avgDays: VOLUME_AVG_DAYS,
     crypto: cryptoHighVolume(cryptoMarket?.rows),
     idx: idxHighVolume(idxRows),
+    cryptoScanning: Boolean(cryptoMarket?.queue?.length),
+    idxScanning: Boolean(idxMarket?.queue?.length),
     cryptoUpdatedAt: cryptoMarket?.tickerAt || null,
     idxUpdatedAt: idxCache?.updatedAt || idxMarket?.finishedAt || null
   };

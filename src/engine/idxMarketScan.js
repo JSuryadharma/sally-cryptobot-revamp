@@ -18,6 +18,7 @@ import { buildIdxView } from './idxPass.js';
 import { breakoutPlans } from './insights.js';
 import { runScanner } from '../tools/scanner.js';
 import { regimeAllows, regimeDaysOf, regimeInfo } from './paperBreakout.js';
+import { pickVolumeAlerts } from './volume.js';
 
 export const IDX_MARKET_KEY = 'idx-market-scan.json';
 const LEASE = 'idx-market-scan';
@@ -31,6 +32,8 @@ const SCANNER_MIN_VALUE = 5_000_000_000;
 const STAGE_ORDER = { ready: 0, 'setting-up': 1, holding: 2, watching: 3, blocked: 4 };
 
 export const DEFAULT_BATCH = 50;
+// Bump when buildIdxView adds fields the app needs (2: volume + regime).
+const ROWS_VERSION = 2;
 
 // The latest sweep slot that has started by nowMs, e.g. "2026-12-09-close".
 // Weekends roll back to Friday's close.
@@ -105,7 +108,8 @@ export async function idxMarketScanStep({ settings, nowMs = Date.now(), loader, 
   if (nowMs - (state.lastStepMs || 0) < MIN_STEP_GAP_MS) return null;
   const slot = currentSlot(nowMs);
   let started = false;
-  if (slot && slot !== state.slot) {
+  // A new slot, or rows built by older code (no volume field): sweep again.
+  if (slot && (slot !== state.slot || state.rowsVersion !== ROWS_VERSION)) {
     if (!state.universe?.checkedAt || nowMs - Date.parse(state.universe.checkedAt) > UNIVERSE_REFRESH_MS) {
       try {
         state.universe = { checkedAt: new Date(nowMs).toISOString(), rows: await fetchIdxListedCodes({ fetcher }), error: null };
@@ -116,7 +120,7 @@ export async function idxMarketScanStep({ settings, nowMs = Date.now(), loader, 
     const { symbols } = universeOf(state);
     // Drop rows not refreshed for a week (suspended or delisted stocks).
     for (const [s, r] of Object.entries(state.rows)) if (nowMs - Date.parse(r.scannedAt || 0) > 7 * 86_400_000) delete state.rows[s];
-    Object.assign(state, { slot, queue: symbols, total: symbols.length, done: 0, startedAt: new Date(nowMs).toISOString(), finishedAt: null, failed: {} });
+    Object.assign(state, { slot, rowsVersion: ROWS_VERSION, queue: symbols, total: symbols.length, done: 0, startedAt: new Date(nowMs).toISOString(), finishedAt: null, failed: {} });
     started = true;
   }
   if (!state.queue.length) {
@@ -140,13 +144,7 @@ export async function idxMarketScanStep({ settings, nowMs = Date.now(), loader, 
   let alerts = [];
   if (!state.queue.length) {
     state.finishedAt = new Date(nowMs).toISOString();
-    state.alerted = state.alerted || {};
-    for (const h of highVolumeList(state.rows)) {
-      if (nowMs - (state.alerted[h.symbol] || 0) < 20 * 3_600_000) continue;
-      state.alerted[h.symbol] = nowMs;
-      alerts.push(h);
-    }
-    for (const [s, at] of Object.entries(state.alerted)) if (nowMs - at > 3 * 86_400_000) delete state.alerted[s];
+    alerts = pickVolumeAlerts(state, highVolumeList(state.rows), nowMs, { minValue: idxEngineCfg(settings).minTradeQuoteVolumeUsdt, watchlist: settings.idx.watchlist || [] });
   }
   await write(IDX_MARKET_KEY, state);
   return { slot: state.slot, scanned: Object.keys(rows).length, failed: batch.length - Object.keys(rows).length, done: state.done, total: state.total, alerts };
@@ -222,7 +220,7 @@ export function highVolumeList(rows, limit = 50) {
     .filter((r) => r.volume?.high)
     .sort((a, b) => b.volume.ratio - a.volume.ratio)
     .slice(0, limit)
-    .map((r) => ({ symbol: r.symbol, market: 'idx', name: r.name, ratio: r.volume.ratio, last24h: r.volume.last24h, avg20: r.volume.avg20, changePct: r.changePct, price: r.price }));
+    .map((r) => ({ symbol: r.symbol, market: 'idx', name: r.name, ratio: r.volume.ratio, last24h: r.volume.last24h, avg20: r.volume.avg20, changePct: r.changePct, price: r.price, liquid: Boolean(r.liquid) }));
 }
 
 // Scanner chips for the dashboard: the market-wide hits, biggest traded value first.

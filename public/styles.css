@@ -327,6 +327,35 @@ b { font-weight: 600; }
 .chart-legend i.dash { border-top-style: dashed; }
 .chart-legend i.box { height: 10px; border: 0; border-radius: 2px; }
 
+/* Backtest trades on a chart */
+.bt-card { margin-top: 14px; }
+.bt-summary { margin: -4px 0 12px; font-size: 13px; }
+.bt-summary b { color: var(--text); }
+.bt-count { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: 11px; }
+.chip.active .bt-count { background: rgba(127, 127, 127, 0.25); color: inherit; }
+.bt-legend .bt-key { width: 0; height: 0; border: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; }
+.bt-legend .bt-key.buy { border-bottom: 10px solid var(--bull); }
+.bt-legend .bt-key.sell-win { border-top: 10px solid var(--bull); }
+.bt-legend .bt-key.sell-loss { border-top: 10px solid var(--bear); }
+.bt-legend .bt-key.add { width: 9px; height: 9px; border: 0; background: var(--signal); transform: rotate(45deg); }
+.bt-legend .bt-key.hold { width: 14px; height: 10px; border: 0; border-radius: 2px; background: var(--bull-soft); }
+.bt-detail { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13px; display: flex; flex-direction: column; gap: 3px; border-left: 3px solid var(--muted); }
+.bt-detail.win { border-left-color: var(--bull); }
+.bt-detail.loss { border-left-color: var(--bear); }
+.bt-detail span { color: var(--muted); }
+.bt-list-title { font: 700 14px var(--font-display); margin: 16px 0 6px; }
+.bt-trade-list { display: flex; flex-direction: column; }
+.bt-trade { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border); padding: 10px 4px; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; border-radius: 6px; }
+.bt-trade:last-child { border-bottom: 0; }
+.bt-trade:hover, .bt-trade.picked { background: var(--surface-2); }
+.bt-trade small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.bt-num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--muted); }
+.bt-num.win { background: var(--bull-soft); color: var(--bull); }
+.bt-num.loss { background: var(--bear-soft); color: var(--bear); }
+.bt-result { text-align: right; white-space: nowrap; }
+.bt-result.win b { color: var(--bull); }
+.bt-result.loss b { color: var(--bear); }
+
 .details-card { margin-top: 14px; }
 .coin-grid > .details-card, .coin-grid > .action-bar { margin-top: 0; }
 .details-card summary { cursor: pointer; font: 700 15px var(--font-display); list-style: none; display: flex; gap: 10px; align-items: baseline; }

@@ -3,6 +3,7 @@
 import { runBacktest } from '../scripts/backtest.mjs';
 import { evaluate } from '../.claude/skills/backtest-expert/scripts/evaluate_backtest.mjs';
 import { writeJson } from './storage.js';
+import { buildTradeChart } from './backtestTrades.js';
 
 export const VERDICT_KEY = 'backtest-verdict.json';
 
@@ -23,7 +24,7 @@ function toEvaluatorInputs(summary, { tradeAllocationPct }) {
 }
 
 export async function runAndStoreBacktest({ symbols, months, baseUrl, engineCfg, tradeAllocationPct = 0.3 }) {
-  const { metrics } = await runBacktest({ symbols, months, baseUrl, engineCfg });
+  const { metrics, transactions, equityCurve, series, startMs, endMs } = await runBacktest({ symbols, months, baseUrl, engineCfg });
   const result = evaluate(toEvaluatorInputs(metrics, { tradeAllocationPct }));
   const payload = {
     available: true,
@@ -38,7 +39,9 @@ export async function runAndStoreBacktest({ symbols, months, baseUrl, engineCfg,
       winRate: metrics.winRate, profitFactor: metrics.profitFactor, maxDrawdownPct: metrics.maxDrawdownPct,
       expectancyR: metrics.expectancyR, openAtEnd: metrics.openAtEnd?.length ?? 0,
       symbols, months
-    }
+    },
+    // Buys and sells with each traded coin's candles, for the dashboard chart.
+    chart: buildTradeChart({ transactions, series, startMs, endMs, months, equityCurve, openAtEnd: metrics.openAtEnd })
   };
   await writeJson(VERDICT_KEY, payload);
   return payload;

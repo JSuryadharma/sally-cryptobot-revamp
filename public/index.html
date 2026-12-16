@@ -160,6 +160,26 @@
             <button id="runBacktestBtn" class="btn btn-secondary full">Run backtest</button>
           </div>
         </div>
+
+        <div class="card chart-card bt-card hidden" id="backtestTradesCard">
+          <div class="section-head tight"><h2>Backtest trades on a chart</h2></div>
+          <p class="muted small bt-summary" id="btTradesSummary"></p>
+          <div id="btChartBlock">
+            <div class="chips" id="btCoinChips" role="group" aria-label="Pick a coin"></div>
+            <div class="chart-head"><span class="muted small" id="btChartNote"></span></div>
+            <div class="chart-wrap"><canvas id="btChart"></canvas></div>
+            <div class="chart-legend bt-legend">
+              <span><i class="bt-key buy"></i>Robot bought</span>
+              <span><i class="bt-key add"></i>Bought more</span>
+              <span><i class="bt-key sell-win"></i>Sold with profit</span>
+              <span><i class="bt-key sell-loss"></i>Sold with loss</span>
+              <span><i class="bt-key hold"></i>Holding period</span>
+            </div>
+            <div class="bt-detail hidden" id="btDetail"></div>
+            <h3 class="bt-list-title" id="btListTitle">Trades</h3>
+            <div class="bt-trade-list" id="btTradeList"></div>
+          </div>
+        </div>
       </section>
 
       <!-- RADAR -->
@@ -473,6 +493,7 @@
 </div>
 <script src="/signals.js"></script>
 <script src="/markets.js"></script>
+<script src="/backtestChart.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

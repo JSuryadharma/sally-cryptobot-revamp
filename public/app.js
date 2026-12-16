@@ -519,6 +519,7 @@ function renderActivity() {
 
 function renderVerdict() {
   const v = state.verdict;
+  window.renderBacktestTrades?.(v);
   const badge = $('verdictBadge');
   if (!v?.available) { badge.className = 'pill'; badge.textContent = 'None'; $('verdictMeta').textContent = 'No backtest run yet. Run one to see how the current rules did recently.'; return; }
   badge.className = `pill ${v.verdict === 'Deploy' ? 'good' : v.verdict === 'Abandon' ? 'bad' : 'warn'}`;
@@ -1397,6 +1398,7 @@ function applyTheme(mode) {
 function redrawCharts() {
   if (state.view === 'coin' && state.chartCandles.length) drawChart();
   if (state.view === 'stock') drawStockChart();
+  if (state.view === 'dashboard') window.redrawBacktestTrades?.();
 }
 $('themeBtn').addEventListener('click', () => applyTheme(THEME_NEXT[$('themeBtn').dataset.mode] || 'auto'));
 $('themeBtn').dataset.mode = document.documentElement.dataset.theme || 'auto';

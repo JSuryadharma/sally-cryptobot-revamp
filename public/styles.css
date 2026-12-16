@@ -634,6 +634,20 @@ body { letter-spacing: -0.005em; }
 .vol-rule { margin: 10px 0 0; }
 .news-group-head .muted.small { margin-left: 8px; }
 
+/* ---------- gap rebound practice card ---------- */
+.gap-intro { margin: 0 0 10px; font-size: 13px; }
+.gap-verdict { font-size: 14px; line-height: 1.45; }
+.gap-stats { text-align: center; margin-top: 12px; padding-top: 12px; }
+.activity-item .icon.loss { background: var(--bear-soft, var(--surface-2)); color: var(--bear); }
+.gap-how { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px; font-size: 13px; }
+.gap-how summary { cursor: pointer; font-weight: 700; color: var(--muted); list-style: none; }
+.gap-how summary::-webkit-details-marker { display: none; }
+.gap-how summary::after { content: ' +'; }
+.gap-how[open] summary::after { content: ' -'; }
+.gap-how ol { margin: 8px 0; padding-left: 18px; }
+.gap-how li { margin-bottom: 6px; }
+.gap-how p { color: var(--muted); margin: 8px 0 0; }
+
 /* Prediction accuracy card: plain-language score */
 .acc-sub { margin: -6px 0 12px; }
 .acc-hero { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }

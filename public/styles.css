@@ -647,3 +647,29 @@ body { letter-spacing: -0.005em; }
 .gap-how ol { margin: 8px 0; padding-left: 18px; }
 .gap-how li { margin-bottom: 6px; }
 .gap-how p { color: var(--muted); margin: 8px 0 0; }
+
+/* Prediction accuracy card: plain-language score */
+.acc-sub { margin: -6px 0 12px; }
+.acc-hero { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+.acc-hero small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.acc-bar { position: relative; height: 8px; border-radius: 999px; background: var(--surface-2); overflow: visible; }
+.acc-fill { display: block; height: 100%; border-radius: 999px; background: var(--muted); }
+.acc-fill.good { background: var(--bull); }
+.acc-fill.warn { background: var(--signal); }
+.acc-fill.bad { background: var(--bear); }
+.acc-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); opacity: 0.55; border-radius: 1px; }
+.acc-legend { display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); margin-top: 5px; }
+.acc-note { margin-top: 10px; font-size: 12px; color: var(--signal-ink); background: var(--signal-soft); padding: 6px 10px; border-radius: 8px; }
+.acc-stats b { display: block; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
+.acc-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.acc-q { font-weight: 700; font-size: 14px; margin-bottom: 4px; }
+.acc-scores { display: grid; gap: 9px; margin-top: 10px; }
+.acc-score-row { display: grid; grid-template-columns: 78px 1fr 52px; align-items: center; gap: 10px; font-size: 12px; }
+.acc-score-label { color: var(--muted); white-space: nowrap; }
+.acc-score-num { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.acc-score-num small { display: block; font-weight: 500; color: var(--faint); font-size: 10px; }
+.activity-item .icon.acc-miss { background: var(--bear-soft); color: var(--bear); }
+.acc-how { margin-top: 14px; font-size: 13px; color: var(--muted); }
+.acc-how summary { cursor: pointer; font-weight: 600; color: var(--accent-ink); }
+.acc-how p { margin: 8px 0 0; }
+.acc-how b { color: var(--text); }

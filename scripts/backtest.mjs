@@ -307,7 +307,7 @@ export async function runBacktest({ symbols, months = 1, endTime = Date.now(), b
   const startMs = endTime - months * MONTH_MS;
   const series = await loadSeries({ symbols, startMs, endMs: endTime, baseUrl });
   const cfg = resolveEngineCfg(engineCfg);
-  return simulate(series, { symbols, startMs, endMs: endTime, cfg });
+  return { ...simulate(series, { symbols, startMs, endMs: endTime, cfg }), series, startMs, endMs: endTime };
 }
 
 function tradesCsv(transactions) {

@@ -526,31 +526,102 @@ function renderVerdict() {
   $('verdictMeta').textContent = `${s.months ?? '?'} month${s.months === 1 ? '' : 's'}: ${s.closedTrades ?? 0} trades, return ${fmtPct(s.totalReturnPct ?? 0)}, win rate ${s.winRate ?? '-'}%, max drawdown ${s.maxDrawdownPct ?? '-'}%${s.openAtEnd ? `, ${s.openAtEnd} still open` : ''}. Run ${new Date(v.generatedAtIso).toLocaleString()}.`;
 }
 
-// Each signal predicts "+1R before the stop". Scores are only useful if higher
-// scores hit more often, which the AUC line and the per-score rows show.
+// Prediction accuracy, in plain words. Every buy signal (bought or skipped) is
+// a guess that price rises by the amount at risk (entry minus stop, "1R")
+// before it falls to the stop. With a 1:1 target, 50% right is break-even,
+// so the coin flip is the yardstick. Data: src/engine/outcomes.js.
+const ACC_EXPLAIN = `<details class="acc-how"><summary>How is this measured?</summary>
+  <p>Each time the robot spots a buy setup it notes the buy price and the stop-loss (the price where it would sell to cut the loss). The gap between them is what it risks.</p>
+  <p><b>Example:</b> buy at $100, stop-loss at $95, so it risks $5. The signal is <b>right</b> if the price reaches $105 before $95, and <b>wrong</b> if it drops to $95 first. "Rose 2x" means it reached $110 first.</p>
+  <p>Every setup is followed, also the ones the robot skipped, so the sample is bigger than real trades alone. A signal is <b>still open</b> until one of the two prices is hit.</p>
+  <p>Since winners and losers are the same size here, you need <b>more than 50% right</b> to make money. For "rose 2x" the bar is about 34%.</p>
+</details>`;
+
+function accTone(rate, breakEven) {
+  if (rate >= breakEven + 5) return { cls: 'good', word: 'Better than a coin flip' };
+  if (rate >= breakEven - 5) return { cls: 'warn', word: 'About a coin flip' };
+  return { cls: 'bad', word: 'Worse than a coin flip' };
+}
+
+function accBar(rate, breakEven, cls) {
+  return `<div class="acc-bar" role="img" aria-label="${rate}% right, break-even ${breakEven}%">
+    <span class="acc-fill ${cls}" style="width:${Math.max(0, Math.min(100, rate))}%"></span>
+    <span class="acc-mark" style="left:${breakEven}%"></span>
+  </div>`;
+}
+
+function accRecentRow(r) {
+  const when = new Date(r.barTime * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const what = `${escapeHtml(base(r.symbol))} · ${escapeHtml(PROFILE_SHORT[r.profile] || r.profile)} · ${when}${r.taken ? ' · bought' : ' · skipped'}`;
+  const prices = `Buy ${fmtPrice(r.entry)}, stop ${fmtPrice(r.stop)}`;
+  if (r.mfeR >= 1) {
+    return `<div class="activity-item"><span class="icon buy">✓</span><div>${r.mfeR >= 2 ? 'Right, rose 2x the risk' : 'Right, rose before the stop'}<small>${what}. ${prices}</small></div></div>`;
+  }
+  if (r.status === 'pending') {
+    return `<div class="activity-item"><span class="icon skip">…</span><div>Still open<small>${what}. ${prices}</small></div></div>`;
+  }
+  const why = r.status === 'stopped' ? 'Wrong, hit the stop-loss first' : 'Wrong, ran out of time';
+  return `<div class="activity-item"><span class="icon sell acc-miss">✗</span><div>${why}<small>${what}. ${prices}</small></div></div>`;
+}
+
 function renderAccuracy() {
   const a = state.accuracy;
   const badge = $('accuracyBadge');
+  const body = $('accuracyBody');
   const one = a?.levels?.['1R'];
   if (!one || !one.overall.decided) {
     badge.className = 'pill';
-    badge.textContent = a?.signals ? `${a.signals} waiting` : 'None';
-    $('accuracyMeta').textContent = a?.signals
-      ? `${a.signals} signal${a.signals === 1 ? '' : 's'} recorded, none decided yet. A signal counts once it reaches +1R or its stop.`
-      : 'No signals recorded yet. Every setup the robot flags, taken or skipped, is tracked here.';
-    $('accuracyBuckets').innerHTML = '';
+    badge.textContent = a?.signals ? `${a.signals} waiting` : 'None yet';
+    body.innerHTML = `<div class="muted">${a?.signals
+      ? `${a.signals} buy signal${a.signals === 1 ? '' : 's'} noted, none decided yet. Each one counts once the price reaches its target or its stop-loss.`
+      : 'No buy signals yet. Every setup the robot spots, bought or skipped, is checked here.'}</div>${ACC_EXPLAIN}`;
     return;
   }
-  const rate = one.overall.hitRatePct;
-  badge.className = `pill ${rate >= 50 ? 'good' : rate >= 40 ? 'warn' : 'bad'}`;
-  badge.textContent = `${rate}% hit +1R`;
+  const o = one.overall;
+  const rate = Math.round(o.hitRatePct);
+  const tone = accTone(rate, 50);
+  badge.className = `pill ${tone.cls}`;
+  badge.textContent = `${rate}% right`;
+
   const two = a.levels['2R']?.overall;
+  const rate2 = two?.decided ? Math.round(two.hitRatePct) : null;
+  const tk = one.taken, sk = one.skipped;
+  const since = a.since ? new Date(a.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : null;
+
+  // Does a higher confidence score mean better odds? AUC 50 = no link.
   const auc = one.scoreAucPct;
-  $('accuracyMeta').textContent = `${one.overall.hits} of ${one.overall.decided} signals reached +1R before the stop${two?.decided ? `, ${two.hitRatePct}% reached +2R` : ''}. ${a.pending} still open.`
-    + (auc != null ? ` Score vs outcome: ${auc}/100 (50 means the confidence score does not predict wins).` : '');
-  $('accuracyBuckets').innerHTML = one.byScore.filter((b) => b.decided).map((b) =>
-    `<div class="activity-item"><span class="icon">${escapeHtml(b.bucket)}</span><div>${b.hitRatePct}% hit +1R<small>${b.hits} of ${b.decided} signals with score ${escapeHtml(b.bucket)}</small></div></div>`
-  ).join('');
+  const scoreVerdict = auc == null ? null
+    : auc >= 60 ? 'Yes. Signals with a higher score were right more often.'
+    : auc > 40 ? 'Not really. The score has made little difference so far.'
+    : 'No. So far, higher-score signals were right less often than low-score ones.';
+  const buckets = one.byScore.filter((b) => b.decided);
+  const scoreRows = buckets.map((b) => {
+    const r = Math.round(b.hitRatePct);
+    return `<div class="acc-score-row"><span class="acc-score-label">Score ${escapeHtml(b.bucket)}</span>
+      ${accBar(r, 50, accTone(r, 50).cls)}
+      <span class="acc-score-num">${r}%<small>${b.hits}/${b.decided}</small></span></div>`;
+  }).join('');
+
+  const recent = (a.recent || []).slice(0, 5).map(accRecentRow).join('');
+
+  body.innerHTML = `
+    <div class="acc-hero">
+      <div class="big-number">${rate}%</div>
+      <div><b>${tone.word}</b><small>${o.hits} of ${o.decided} buy signals were right${since ? ` since ${since}` : ''}. Needs more than 50% to make money.</small></div>
+    </div>
+    ${accBar(rate, 50, tone.cls)}
+    <div class="acc-legend"><span>0%</span><span>Coin flip 50%</span><span>100%</span></div>
+    ${o.decided < 30 ? '<div class="acc-note">Still a small sample, so treat this as an early read.</div>' : ''}
+    <div class="mini-stats acc-stats">
+      <div><b>${rate2 ?? '-'}${rate2 == null ? '' : '%'}</b>rose 2x the risk (needs 34%)</div>
+      <div><b>${tk.decided ? Math.round(tk.hitRatePct) + '%' : '-'}</b>right when bought (${tk.decided})</div>
+      <div><b>${sk.decided ? Math.round(sk.hitRatePct) + '%' : '-'}</b>right when skipped (${sk.decided})</div>
+    </div>
+    ${scoreRows ? `<div class="acc-section"><div class="acc-q">Does a higher confidence score help?</div>
+      ${scoreVerdict ? `<div class="muted small">${scoreVerdict}</div>` : ''}
+      <div class="acc-scores">${scoreRows}</div></div>` : ''}
+    ${recent ? `<div class="acc-section"><div class="acc-q">Latest signals${a.pending ? ` <span class="muted small">(${a.pending} still open)</span>` : ''}</div><div class="activity">${recent}</div></div>` : ''}
+    ${ACC_EXPLAIN}`;
 }
 
 // Paper-only daily breakout entry, recorded next to the live robot. Results

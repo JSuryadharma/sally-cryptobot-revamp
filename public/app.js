@@ -284,6 +284,7 @@ function renderDashboard() {
   renderVerdict();
   renderAccuracy();
   renderPaper();
+  renderGap();
 }
 
 // Ring period: the hold length for live breakouts, else the candle length.
@@ -579,25 +580,73 @@ function renderPaper() {
 
 // Paper-only gap rebound (src/engine/paperGap.js): buys nothing, records what
 // each signal would have made with its stop (max 15% loss) and +1.5R target.
-const GAP_EXIT_TEXT = { target: 'hit +1.5R', stop: 'stopped', maxloss: 'max loss 15%', time: '7-day limit', open: 'open' };
+// Written for someone who doesn't trade: plain words and rupiah up front, the
+// R numbers and the exact rule only under "How it works".
+const GAP_RISK_PCT = 0.5; // PROFILES.gap.riskPct in src/engine/config.js
+const GAP_EXIT_TEXT = {
+  target: 'reached its profit target',
+  stop: 'hit its safety stop',
+  maxloss: 'hit the 15% loss limit',
+  time: 'sold after 7 days'
+};
+const fmtShortDate = (sec) => new Date(sec * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function gapTradeR(r, costPct) {
+  if (r.exitPrice == null) return null;
+  const risk = r.entry - r.stop;
+  return risk > 0 ? (r.exitPrice - r.entry) / risk - (r.entry * costPct / 100) / risk : null;
+}
 function renderGap() {
   const g = state.gap;
   const badge = $('gapBadge');
-  const intro = 'Paper only, no trades placed. Records a buy when a coin leaves a daily gap on at least 2x volume, then rebounds on the 1h chart (RSI back from oversold, close above EMA20) while still below the gap.';
+  const costPct = g?.costPct ?? 0;
+  const equity = state.portfolio?.equityIdr ?? state.portfolio?.balanceIdr ?? 20_000_000;
+  const riskIdr = equity * GAP_RISK_PCT / 100;
+  const money = (r) => `${r >= 0 ? '+' : '-'}${fmtIdrShort(Math.abs(r * riskIdr))}`;
+  const robotOn = state.settings?.gapSleeve?.enabled !== false;
+  const stats = $('gapStats');
   if (!g?.closed) {
     badge.className = 'pill';
-    badge.textContent = g?.open ? `${g.open} open` : 'Watching';
-    $('gapMeta').textContent = `${intro} ${g?.signals ? `${g.signals} signal${g.signals === 1 ? '' : 's'} so far.` : 'None yet.'}`;
+    badge.textContent = g?.open ? `${g.open} in progress` : 'Waiting';
+    $('gapMeta').textContent = g?.open
+      ? `${g.open} practice trade${g.open === 1 ? ' is' : 's are'} in progress. Results show here once ${g.open === 1 ? 'it ends' : 'they end'}.`
+      : 'No chances spotted yet. These only happen after a sharp crash, so weeks can pass without one.';
+    stats.classList.add('hidden');
   } else {
-    badge.className = `pill ${g.totalR > 0 ? 'good' : g.totalR < 0 ? 'bad' : 'warn'}`;
-    badge.textContent = `${g.totalR > 0 ? '+' : ''}${g.totalR}R`;
-    $('gapMeta').textContent = `${intro} ${g.closed} closed, ${g.winPct}% wins, avg ${g.avgR}R (${g.avgPct}%) per trade, ${g.open} open, after ${g.costPct}% costs.`;
+    const wins = Math.round(g.closed * g.winPct / 100);
+    const verdict = g.totalR > 0.05 ? 'good' : g.totalR < -0.05 ? 'bad' : 'warn';
+    badge.className = `pill ${verdict}`;
+    badge.textContent = verdict === 'good' ? 'Making money' : verdict === 'bad' ? 'Losing money' : 'About even';
+    $('gapMeta').innerHTML = `${verdict === 'good' ? 'So far this works.' : verdict === 'bad' ? 'So far this loses.' : 'So far this breaks even.'} `
+      + `With the robot's usual trade size, these ${g.closed} trades would have ${g.totalR >= 0 ? 'made' : 'lost'} <b class="${g.totalR >= 0 ? 'up' : 'down'}">${money(g.totalR).replace(/^[+-]/, '')}</b> after fees.`
+      + (g.open ? ` ${g.open} more ${g.open === 1 ? 'is' : 'are'} still in progress.` : '');
+    stats.innerHTML = `<div><b>${wins} of ${g.closed}</b>trades won</div>`
+      + `<div><b class="${g.totalR >= 0 ? 'up' : 'down'}">${money(g.totalR)}</b>total result</div>`
+      + `<div><b class="${g.avgR >= 0 ? 'up' : 'down'}">${money(g.avgR)}</b>per trade</div>`;
+    stats.classList.remove('hidden');
   }
-  $('gapTrades').innerHTML = (g?.recent || []).slice(0, 8).map((r) => {
-    const when = new Date(r.entryTime * 1000).toISOString().slice(0, 16).replace('T', ' ');
-    const pct = r.exitPrice != null ? ` (${(((r.exitPrice / r.entry) - 1) * 100).toFixed(1)}%)` : '';
-    return `<div class="activity-item"><span class="icon">${escapeHtml(base(r.symbol))}</span><div>${escapeHtml(GAP_EXIT_TEXT[r.status] || r.status)}${pct}<small>Bought ${when} UTC at ${r.entry}, stop ${Number(r.exitStop.toPrecision(6))}, target ${Number(r.target.toPrecision(6))}, gap volume ${r.gapVolX}x</small></div></div>`;
+  $('gapTrades').innerHTML = (g?.recent || []).slice(0, 6).map((r) => {
+    const coin = escapeHtml(base(r.symbol));
+    if (r.status === 'open') {
+      const now = r.lastPrice != null ? ((r.lastPrice / r.entry) - 1) * 100 : null;
+      return `<div class="activity-item"><span class="icon">${coin}</span><div>In progress${now != null ? `, <span class="${now >= 0 ? 'up' : 'down'}">${fmtPct(now, 1)}</span> so far` : ''}`
+        + `<small>Bought ${fmtShortDate(r.entryTime)} at ${fmtPrice(r.entry)}. Sells at ${fmtPrice(r.target)} for a profit or ${fmtPrice(r.exitStop)} to cap the loss.</small></div></div>`;
+    }
+    const tr = gapTradeR(r, costPct);
+    const pct = ((r.exitPrice / r.entry) - 1) * 100 - costPct;
+    const won = tr > 0;
+    return `<div class="activity-item"><span class="icon ${won ? 'buy' : 'loss'}">${coin}</span><div><span class="${won ? 'up' : 'down'}">${won ? 'Won' : 'Lost'} ${tr != null ? money(tr) : ''}</span> <span class="muted small">(${fmtPct(pct, 1)})</span>`
+      + `<small>Bought ${fmtShortDate(r.entryTime)}, ${GAP_EXIT_TEXT[r.status] || 'closed'}${r.exitTime ? ` on ${fmtShortDate(r.exitTime)}` : ''}.</small></div></div>`;
   }).join('');
+  const detail = g?.closed
+    ? `<p>Results in trading terms: ${g.closed} closed, ${g.winPct}% won, ${g.avgR > 0 ? '+' : ''}${g.avgR}R (${fmtPct(g.avgPct)}) per trade, ${g.totalR > 0 ? '+' : ''}${g.totalR}R in total, after ${costPct}% fees. "R" is the amount a trade risks; rupiah figures assume ${GAP_RISK_PCT}% of your ${fmtIdrShort(equity)} balance (${fmtIdrShort(riskIdr)}) at risk per trade.</p>`
+    : '';
+  $('gapHow').innerHTML = `<ol>
+      <li><b>A crash on heavy selling.</b> A coin falls so fast on one day that it leaves a gap on the daily chart, on at least twice its normal trading volume.</li>
+      <li><b>Wait for the bounce.</b> Within 10 days, while the price is still under that gap, the hourly chart turns back up (RSI recovers from under 30 and the price closes above its 20-hour average). That's the buy.</li>
+      <li><b>Exit plan.</b> Sell at a profit of 1.5 times the amount risked, or at a safety stop just under the last 24 hours' low (never more than 15% down), or after 7 days, whichever comes first.</li>
+    </ol>
+    <p>The robot also places these trades for real on your paper account when "Gap rebound trades" is on in Settings (now <b>${robotOn ? 'on' : 'off'}</b>, ${GAP_RISK_PCT}% of the balance at risk each). This card keeps recording every chance either way.</p>
+    ${detail}`;
 }
 
 document.querySelectorAll('#backtestMonthsRow button').forEach((btn) => btn.addEventListener('click', () => {
